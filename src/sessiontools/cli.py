@@ -469,6 +469,16 @@ def _settings_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _session_name(sid: str) -> str | None:
+    """SID's name as `session list` shows it (a /rename, else the agent), read
+    from its sidecar; None when it has neither or no sidecar names it. Rides in
+    `session settings --json` so a reader that already runs it (mouth) need
+    not run `session get` as well."""
+    from sessiontools import claude_code
+    s = claude_code.find(sid)
+    return (s.name or s.agent) if s is not None else None
+
+
 def _settings(argv: list[str]) -> int:
     """`session settings <sid> [tool]`: the cascade computed, never on disk.
     New paths only: a tool that has not
@@ -514,7 +524,8 @@ def _settings(argv: list[str]) -> int:
         else:
             sys.stdout.write(settings.report(res))
     if a.json:
-        print(json.dumps({"session": sid, "agent": agent, "seat": seat, "tools": out}, indent=1))
+        print(json.dumps({"session": sid, "name": _session_name(sid), "agent": agent,
+                          "seat": seat, "tools": out}, indent=1))
     elif not names:
         print(f"no settings at any new path for session {sid}")
     return rc

@@ -132,7 +132,8 @@ switch, closing idle seats and saying a seat has settled).
   ```
 
 - `session settings [SID] [TOOL] [--agent NAME] [--seat NAME] [--json]`:
-  this session's settings by default.
+  this session's settings by default. `--json` also gives the session's
+  `name`, as `session list` shows it, or null.
 
   ```sh
   session settings --json

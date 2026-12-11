@@ -9,6 +9,13 @@ stamps this file.
 
 ## [Unreleased]
 
+### Added: `session settings --json` names the session
+
+- The answer carries `name`, the session's name as `session list` shows it
+  (a `/rename`, else its agent), or null. mouth reads it from the run it
+  already makes, so a spoken line is labelled with its session without a
+  second `session` run.
+
 ## [0.4.0] - 2026-11-15
 
 ### Added
