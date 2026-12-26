@@ -22,10 +22,12 @@ package code, well structured, in the right place - not copied.
                              pin the default every NEW claude starts on
     session default-model agent on|off|status   the enforcer's launchd agent (opt-in)
     session ledger [SEAT] [--summary|--short|--long|--json] [--width N]
+    session card [SEAT] [--since ISO] [--until ISO]   one session's numbers, session-card/1 JSON
     session commands [TARGET] [--count|--raw|--json] [--since WHEN] [--until WHEN]
                      [--grep RE] [--width N]
     session account list | status | use NAME | add NAME | remove NAME
     session reap [--idle DURATION] [--json] [--yes] [SHORT...]   idle seats, CLOSE or KEEP
+    session reap --class idle [--yes] [--nudge] [--now SHORT]    role seats, by their park
     session park [--letter REF] [--no-promises | --promise TEXT... [--handed-on REF] | --handed-on REF]
                  [--keep-until T --why R] [--json]   this seat has settled: the record
     session park --check [SEAT] [--json]   read it back: parked, clean, and why not
@@ -64,10 +66,12 @@ VERBS = (
     ("settings", "a session's settings, each key with the file that set it"),
     ("sound", "signal the busy sound (landed|given); `sound engine` switches the engine"),
     ("operator", "who seats ask, and who is privileged (one line of JSON)"),
+    ("maintainer", "sessionkit's side of a store's maintainer seat (privileged | changed STORE on|off | seat-status | install | wake | starter on|off|status)"),
     ("statusline", "install or check Claude Code's status line, or print its sample payload"),
     ("pane-state", "each seat's BUSY / FREE / UNKNOWN, on its tmux pane (show | watch | agent)"),
     ("default-model", "pin the default every NEW claude starts on (show | list | enforce | watch | unit | agent)"),
     ("ledger", "every file a session read and command it ran, with the tokens of each"),
+    ("card", "one session's hard numbers as session-card/1 JSON"),
     ("commands", "the Bash commands a seat's sessions ran, cut down to the programs"),
     ("account", "the Claude account this Mac is on, and the switch (list | status | use)"),
     ("reap", "every seat idle past a limit, CLOSE or KEEP and why (--yes closes)"),
@@ -91,11 +95,13 @@ def _list_parser() -> argparse.ArgumentParser:
         prog="session list", description="The live sessions and their tmux panes.",
         epilog="--json adds, per row, from the transcript (null with --no-context): "
                "context_used, context_peak, context_window, context_pct, context_model, "
-               "last_request_at and cache_age_s. " + _w.CACHE_CLOCK_HELP)
+               "last_request_at and cache_age_s. " + _w.CACHE_CLOCK_HELP
+               + " HAND (JSON hand, hand_why): up, finished, settled, parked or -.")
     p.add_argument("--json", action="store_true", help="machine-readable")
     p.add_argument("--no-recap", action="store_true", help="accepted; recaps are not ported yet")
     p.add_argument("--no-context", action="store_true",
-                   help="skip CONTEXT (a transcript read per seat): '-' cells, null keys")
+                   help="skip CONTEXT (a transcript read per seat): '-' cells, null keys; "
+                        "HAND still reads a transcript's tail, for a seat with a hand or a park")
     p.add_argument("--pane", metavar="NAME", help="print the pane id of the session matching NAME")
     p.add_argument("--past", metavar="SEAT",
                    help="SEAT's recorded sessions on this host instead, oldest first: "
@@ -703,6 +709,47 @@ def _ledger(argv: list[str]) -> int:
     return 0
 
 
+def _card_parser() -> argparse.ArgumentParser:
+    """`session card`'s parser."""
+    p = argparse.ArgumentParser(prog="session card",
+                                formatter_class=argparse.RawTextHelpFormatter,
+                                description="One session's hard numbers as session-card/1 JSON: "
+                                            "every figure exact\nfrom the transcript, except "
+                                            "the price estimate.")
+    p.add_argument("seat", nargs="?", metavar="SEAT",
+                   help="a live seat or a session id / prefix; default: this session.\n"
+                        "  session card c3a7")
+    p.add_argument("--since", default="", metavar="ISO",
+                   help="count lines stamped at or after ISO, UTC as the transcript writes it.\n"
+                        "  session card --since 2026-12-09T15:00:00Z c3a7")
+    p.add_argument("--until", default="", metavar="ISO",
+                   help="count lines stamped at or before ISO, UTC as the transcript writes it.\n"
+                        "  session card --until 2026-12-09T16:00:00Z c3a7")
+    return p
+
+
+def _card(argv: list[str]) -> int:
+    """`session card`: one session's hard numbers as session-card/1 JSON.
+    The numbers are `card.card`'s."""
+    from sessiontools import card, window
+    a = _card_parser().parse_args(argv)
+    ident, path = _seat_transcript(a.seat)
+    if path is None:
+        print(f"session card: no transcript for {ident or 'this directory'!r} "
+              f"(under {window.projects_dir()})", file=sys.stderr)
+        return 1
+    try:
+        doc = card.card(path, a.since, a.until)
+    except card.CardError as e:
+        print(f"session card: {e}", file=sys.stderr)
+        return 1
+    except OSError as e:
+        print(f"session card: cannot read {path}: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(doc, indent=1))
+    return 0
+
+
 def _commands(argv: list[str]) -> int:
     """`session commands [TARGET]`: the Bash commands a seat's sessions ran,
     cut down to the programs. Imported here and nowhere else."""
@@ -881,6 +928,15 @@ def _path(argv: list[str]) -> int:
     return paths.main(argv)
 
 
+def _maintainer(argv: list[str]) -> int:
+    """`session maintainer privileged|changed STORE on|off|seat-status|install|wake|starter on|off|status`: the verbs
+    atom's hook files run, the install that links them and the agent file, and
+    the agent file's wake. Imported here and nowhere else: seat-status reads
+    the live listing."""
+    from sessiontools.maintainer import cli as maintainer_cli
+    return maintainer_cli.main(argv)
+
+
 def _web(argv: list[str]) -> int:
     """`session web pair|logout|rescan|passkeys|serve|declare`: the kit web
     front door (PROPOSED, kit-web-shell); `declare` writes web.json and
@@ -892,9 +948,10 @@ def _web(argv: list[str]) -> int:
 HANDLERS = {"list": _list, "get": _get, "context": _context, "start": _start, "agent": _agent,
             "identity": _identity,
             "settings": _settings, "sound": _sound, "operator": _operator,
+            "maintainer": _maintainer,
             "statusline": _statusline, "pane-state": _pane_state,
             "default-model": _default_model, "ledger": _ledger,
-            "commands": _commands,
+            "card": _card, "commands": _commands,
             "account": _account, "reap": _reap, "park": _park,
             "respawn": _respawn,
             "path": _path, "completion": _completion, "web": _web}
@@ -913,10 +970,12 @@ PARSERS = {"list": "sessiontools.cli:_list_parser",
            "settings": "sessiontools.cli:_settings_parser",
            "sound": "sessiontools.cli:SOUND",
            "operator": "sessiontools.cli:_operator_parser",
+           "maintainer": "sessiontools.maintainer.cli:GROUP",
            "statusline": "sessiontools.statusline:GROUP",
            "pane-state": "sessiontools.pane_state:GROUP",
            "default-model": "sessiontools.default_model_cli:GROUP",
            "ledger": "sessiontools.cli:_ledger_parser",
+           "card": "sessiontools.cli:_card_parser",
            "commands": "sessiontools.commands.cli:build_parser",
            "account": "sessiontools.account.cli:parser",
            "reap": "sessiontools.reap:build_parser",

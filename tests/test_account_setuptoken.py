@@ -1226,6 +1226,7 @@ PTY_VARIANTS = {
 
 
 @pytest.mark.parametrize("variant", PTY_VARIANTS)
+@pytest.mark.needs_host
 def test_a_stub_run_on_a_pty_yields_the_token_and_nothing_of_it_reaches_the_terminal(
         tmp_path, variant):
     options = dict(PTY_VARIANTS[variant])
@@ -1241,6 +1242,7 @@ def test_a_stub_run_on_a_pty_yields_the_token_and_nothing_of_it_reaches_the_term
     assert_terminal_clean(token, result)
 
 
+@pytest.mark.needs_host
 def test_an_osc_52_clipboard_write_of_the_token_never_reaches_the_terminal(tmp_path):
     token = synthetic_token()
     osc = f"\x1b]52;c;{b64(token)}\x07\x1b]0;{token}\x1b\\".encode()
@@ -1250,6 +1252,7 @@ def test_an_osc_52_clipboard_write_of_the_token_never_reaches_the_terminal(tmp_p
     assert_terminal_clean(token, result)
 
 
+@pytest.mark.needs_host
 def test_the_child_writes_through_dev_tty_and_that_too_goes_only_to_the_mirror(tmp_path):
     """The pty is the child's controlling terminal (§3.1): its /dev/tty is
     the pty, never the person's terminal."""
@@ -1263,6 +1266,7 @@ def test_the_child_writes_through_dev_tty_and_that_too_goes_only_to_the_mirror(t
     assert_terminal_clean(token, result)
 
 
+@pytest.mark.needs_host
 def test_the_queries_get_the_cursor_and_device_attributes_and_no_reply_to_dec_6n(tmp_path):
     """R-5: one stub variant sends ESC[?6n, and the guard holds: no reply,
     so no row-1 answer that would make 2.1.299 repaint (§3.2)."""
@@ -1281,6 +1285,7 @@ def test_the_queries_get_the_cursor_and_device_attributes_and_no_reply_to_dec_6n
     assert_terminal_clean(token, result)
 
 
+@pytest.mark.needs_host
 def test_the_child_env_is_an_allowlist(tmp_path):
     """L4: a planted credential or provider switch never reaches the stub
     `claude setup-token`; the two names `new` sets do (§3.1)."""
@@ -1313,6 +1318,7 @@ def test_child_env_keeps_only_the_allowlist():
                    "CLAUDE_CONFIG_DIR": "/c", "CLAUDE_CODE_FORCE_SYNC_OUTPUT": "1"}
 
 
+@pytest.mark.needs_host
 def test_a_token_written_into_the_config_dir_is_reported_by_path_and_removed(tmp_path):
     """§3.1: a stub that saves the token into its CLAUDE_CONFIG_DIR is
     reported by path, never by value, and the folder is removed."""
@@ -1345,6 +1351,7 @@ def test_the_config_scan_finds_a_token_shape_and_masks_a_token_in_a_name(tmp_pat
     assert st.remove_config_dir(folder) and not folder.exists()
 
 
+@pytest.mark.needs_host
 def test_the_pty_takes_the_width_and_the_height_less_one_never_over_29_rows(tmp_path):
     assert st.pty_size(80, 40) == (80, 29)
     assert st.pty_size(80, 30) == (80, 29)
@@ -1356,6 +1363,7 @@ def test_the_pty_takes_the_width_and_the_height_less_one_never_over_29_rows(tmp_
     assert result.stub.start()["size"] == [60, 19]
 
 
+@pytest.mark.needs_host
 def test_the_persons_terminal_is_raw_for_the_run_and_restored_after(tmp_path):
     seen = {}
 
@@ -1372,6 +1380,7 @@ def test_the_persons_terminal_is_raw_for_the_run_and_restored_after(tmp_path):
     assert result.out.endswith(st.LEAVE_ALT)
 
 
+@pytest.mark.needs_host
 def test_a_wider_and_taller_resize_reaches_the_child(tmp_path):
     token = synthetic_token()
 
@@ -1390,6 +1399,7 @@ def test_a_wider_and_taller_resize_reaches_the_child(tmp_path):
     assert_terminal_clean(token, result)
 
 
+@pytest.mark.needs_host
 def test_a_shorter_resize_closes_the_latch_and_ends_the_child(tmp_path):
     """§3.2: a shorter pty closes the last-row latch; R-a: no token was
     seen, so `new` ends the child at once."""
@@ -1409,6 +1419,7 @@ def test_a_shorter_resize_closes_the_latch_and_ends_the_child(tmp_path):
     assert result.after == result.before
 
 
+@pytest.mark.needs_host
 def test_r_a_the_child_is_ended_when_the_last_row_latch_closes_before_a_token(tmp_path):
     """R-a (round 3): a screen that grows past the pty's last row closes the
     latch; no token was seen, so `new` ends the child (it would wait for a
@@ -1427,6 +1438,7 @@ def test_r_a_the_child_is_ended_when_the_last_row_latch_closes_before_a_token(tm
     assert result.after == result.before
 
 
+@pytest.mark.needs_host
 def test_a_tall_screen_then_a_cut_token_body_draws_and_prints_nothing_of_it(tmp_path):
     """2.1.299's offscreen reset: after the screen outgrew the pty, a token's
     later rows are painted without its first, and the child exits 0
@@ -1442,6 +1454,7 @@ def test_a_tall_screen_then_a_cut_token_body_draws_and_prints_nothing_of_it(tmp_
     assert_terminal_clean(token, result)
 
 
+@pytest.mark.needs_host
 def test_a_policy_refusal_on_stderr_is_in_the_end_print(tmp_path):
     """2.1.299 exits 1 under a managed policy, with its message on stderr
     (§1.1). The pty is its stderr too, so the person sees why."""
@@ -1456,6 +1469,7 @@ def test_a_policy_refusal_on_stderr_is_in_the_end_print(tmp_path):
     assert run.ended is None and result.after == result.before
 
 
+@pytest.mark.needs_host
 def test_two_different_tokens_on_a_pty_give_none(tmp_path):
     a, b = synthetic_token(), synthetic_token()
     ink = Ink(80)
@@ -1467,6 +1481,7 @@ def test_two_different_tokens_on_a_pty_give_none(tmp_path):
     assert_terminal_clean(b, result)
 
 
+@pytest.mark.needs_host
 def test_after_the_grace_the_child_is_ended_and_the_token_kept(tmp_path):
     token = synthetic_token()
     steps = [{"op": "write", "data": b64(Ink(80).frame(success_screen(token, 80)))},
@@ -1479,6 +1494,7 @@ def test_after_the_grace_the_child_is_ended_and_the_token_kept(tmp_path):
     assert_terminal_clean(token, result)
 
 
+@pytest.mark.needs_host
 def test_the_first_of_two_ctrl_c_reaches_the_child_and_the_second_ends_it(tmp_path):
     """§3.4 (round 4's pin): the first Ctrl-C goes to the child as a byte;
     a second within the window is `new`'s own exit. It ends a stub that
@@ -1503,6 +1519,7 @@ def test_the_first_of_two_ctrl_c_reaches_the_child_and_the_second_ends_it(tmp_pa
     assert result.after == result.before and result.out.endswith(st.LEAVE_ALT)
 
 
+@pytest.mark.needs_host
 def test_a_ctrl_c_after_a_token_was_seen_still_cancels_and_keeps_none(tmp_path):
     token = synthetic_token()
 
@@ -1527,6 +1544,7 @@ def test_split_keys_passes_the_first_ctrl_c_and_holds_back_the_second():
     assert st.split_keys(b"plain", 1.0, 0.5) == (b"plain", False, 0.5)
 
 
+@pytest.mark.needs_host
 def test_a_cancel_keeps_no_token_even_when_the_child_exits_0(tmp_path):
     """The cancel is `new`'s: a child that answers SIGTERM with exit 0, a
     token on its screen, still gives none."""
@@ -1546,6 +1564,7 @@ def test_a_cancel_keeps_no_token_even_when_the_child_exits_0(tmp_path):
     assert_terminal_clean(token, result)
 
 
+@pytest.mark.needs_host
 def test_two_ctrl_c_further_apart_than_the_window_both_reach_the_child(tmp_path):
     def slow(person, stub):
         stub.wait_for("ready")
@@ -1559,6 +1578,7 @@ def test_two_ctrl_c_further_apart_than_the_window_both_reach_the_child(tmp_path)
     assert result.stub.keys() == b"\x03\x03"
 
 
+@pytest.mark.needs_host
 def test_a_child_that_ignores_sigterm_is_killed(tmp_path):
     ignores = STUB.replace("WINCH = []",
                            "WINCH = []\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)")
@@ -1597,6 +1617,7 @@ def watched(monkeypatch):
     return seen
 
 
+@pytest.mark.needs_host
 def test_the_terminal_is_restored_and_the_child_ended_after_a_crash(tmp_path, monkeypatch,
                                                                    watched):
     def boom(self, data):
@@ -1618,6 +1639,7 @@ def test_the_terminal_is_restored_and_the_child_ended_after_a_crash(tmp_path, mo
     assert not list((reg.accounts_dir(tmp_path / "home")).glob(f"{st.CONFIG_PREFIX}*"))
 
 
+@pytest.mark.needs_host
 def test_sigterm_to_new_restores_the_terminal_and_raises_interrupted(tmp_path, watched):
     handler = signal.getsignal(signal.SIGTERM)
 
@@ -1636,6 +1658,7 @@ def test_sigterm_to_new_restores_the_terminal_and_raises_interrupted(tmp_path, w
     assert not list((reg.accounts_dir(tmp_path / "home")).glob(f"{st.CONFIG_PREFIX}*"))
 
 
+@pytest.mark.needs_host
 def test_a_claude_that_cannot_run_is_a_setup_token_error_and_leaves_nothing(tmp_path):
     folder = tmp_path / "stub"
     folder.mkdir()
@@ -1651,6 +1674,7 @@ def test_a_claude_that_cannot_run_is_a_setup_token_error_and_leaves_nothing(tmp_
     assert list((tmp_path / "cfg").iterdir()) == []
 
 
+@pytest.mark.needs_host
 def test_the_guard_refuses_a_claude_outside_the_stub_folder(tmp_path):
     person = Person(80, 30)
     try:
@@ -1718,6 +1742,7 @@ def test_render_keeps_the_last_character_of_a_row_that_fills_the_width():
         st.HEADER_LINE[:10], "abcdefghij", "short", ""]
 
 
+@pytest.mark.needs_host
 def test_input_at_eof_is_read_once_and_then_no_longer_watched(tmp_path, monkeypatch):
     """do-004 review: a read of b"" from the person's input (EOF, or an
     error) left it in the select set, so the loop spun at full CPU until
@@ -1747,6 +1772,7 @@ def test_input_at_eof_is_read_once_and_then_no_longer_watched(tmp_path, monkeypa
     assert len(reads) == 1
 
 
+@pytest.mark.needs_host
 def test_on_a_pty_the_latch_line_is_drawn_whole_under_a_full_waiting_screen(tmp_path):
     """The run passes the person's height to `render`: at 40x24 the waiting
     screen is about 21 rows of a 23-row pty, and the latch's line wraps to
@@ -1766,6 +1792,7 @@ def test_on_a_pty_the_latch_line_is_drawn_whole_under_a_full_waiting_screen(tmp_
     assert not screen.scrolled
 
 
+@pytest.mark.needs_host
 def test_a_shorter_terminal_under_the_29_row_cap_still_gets_the_whole_line(tmp_path):
     """do-004 round 2: from 40 rows to 30 the pty stays at its 29-row cap, so
     the child is not resized and the latch stays open. But `render` must use

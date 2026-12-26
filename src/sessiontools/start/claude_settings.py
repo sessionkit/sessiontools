@@ -26,13 +26,26 @@ point is set in one place and read from the same one. The evidence:
 0 idle compactions, idle-on controls included); the window key and the
 PreCompact veto are live-measured.
 
-`statusLine` is the one object in RENDERED. The cascade merges it
+`statusLine` is one of the two objects in RENDERED; `enabledPlugins`,
+below, is the other. The cascade merges it
 key by key, like every map, so it arrives as `statusLine.*` leaves; render
 reads it back as ONE value from the resolved map, checks its shape, and
 keeps only the sub-keys Claude's status line names (STATUS_LINE_KEYS). A
 bad shape is one note naming its file, never a refusal. The status line
 lives in the kit's `claude-code` layer, so a person's own `~/.claude` is
 never touched.
+
+`enabledPlugins` is the one map in RENDERED: plugin id -> true or false,
+Claude's own key. It reaches the door plugin by plugin, so a host layer
+can turn the built-in plugins off for every seat and a seat can turn one
+back on. A seat runs with `setting-sources` empty, so the user's own
+`~/.claude/settings.json`, where Claude's `/plugin` toggles land, never
+reaches it: this door is the only way in. Each value must be a boolean,
+else that plugin alone is one note; anything nested deeper is a note too.
+Measured on Claude Code 2.1.340: with
+`--setting-sources ''`, a `--settings` file that set
+`cc-plugin-plugin-authoring@builtin` false took that plugin's skill out
+of the session.
 
 A launch whose CLI passthrough carries its own `--settings` (a crew's
 spawn) gets that file FOLDED in (`fold`): it is the TOP layer, one Source
@@ -79,8 +92,9 @@ TOOL = "claude-code"
 AUTO_COMPACT_WINDOW = _compact.AUTO_COMPACT_WINDOW
 IDLE_COMPACTION = _compact.IDLE_COMPACTION
 #: The keys v1 renders, Claude's own names, in file order.
+ENABLED_PLUGINS = "enabledPlugins"
 RENDERED = ("model", "effortLevel", "statusLine", AUTO_COMPACT_WINDOW, IDLE_COMPACTION,
-            "tui")
+            "tui", ENABLED_PLUGINS)
 #: The one RENDERED key that is an object, rendered whole.
 STATUS_LINE = "statusLine"
 #: statusLine's sub-keys beyond `type` and `command`, each with the check
@@ -121,6 +135,12 @@ class Rendered(NamedTuple):
     notes: list
     files: tuple
     folded: str | None = None
+
+
+def bad_plugin(key: str, origin: str) -> str:
+    """The note for an `enabledPlugins` leaf that is not one plugin's boolean."""
+    return (f"{TOOL}: {key} (from {origin}) not rendered: {ENABLED_PLUGINS} "
+            "needs a plugin id and true or false")
 
 
 def not_rendered(key: str, origin: str) -> str:
@@ -215,7 +235,9 @@ def render(res: _settings.Resolved, folded: str | None = None) -> Rendered:
     """RES (the resolved `claude-code` tool) as the v1 `--settings` data:
     `model`, `effortLevel` and `tui` when each is a non-empty string,
     `autoCompactWindow` and `idleCompaction` when each passes its
-    SCALAR_KEYS check (else `bad_value`'s note), and `statusLine` as one
+    SCALAR_KEYS check (else `bad_value`'s note), `enabledPlugins` plugin
+    by plugin when each value is a boolean (else `bad_plugin`'s note; its
+    origin is the first file that set one), and `statusLine` as one
     checked object (`_status_line`); a `None` (JSON null) leaf is dropped
     without a word, as unset. Every other leaf, or a string RENDERED key
     that is not a string, is one note naming its origin file.
@@ -249,10 +271,16 @@ def render(res: _settings.Resolved, folded: str | None = None) -> Rendered:
         value = res.leaves.get(key)
         if value is None:
             continue
+        path = res.paths.get(key, (key,))
         if exempt(origin):
-            path = res.paths.get(key, (key,))
             _nest(path, value, data)
             origins.setdefault(path[0], (PASSTHROUGH, origin))
+        elif path[0] == ENABLED_PLUGINS:
+            if len(path) == 2 and type(value) is bool:
+                data.setdefault(ENABLED_PLUGINS, {})[path[1]] = value
+                origins.setdefault(ENABLED_PLUGINS, (_layer_of(res, origin), origin))
+            else:
+                notes.append(bad_plugin(key, origin))
         elif key in RENDERED and _renders(key, value):
             data[key] = value
             origins[key] = (_layer_of(res, origin), origin)
@@ -423,9 +451,10 @@ def skipped(files: tuple, own: str, env: Mapping[str, str] | None = None) -> str
             "refused")
 
 
-__all__ = ["AUTO_COMPACT_WINDOW", "IDLE_COMPACTION", "INLINE", "LAUNCHER_DEFAULT",
+__all__ = ["AUTO_COMPACT_WINDOW", "ENABLED_PLUGINS", "IDLE_COMPACTION", "INLINE", "LAUNCHER_DEFAULT",
            "PASSTHROUGH", "RENDERED", "SCALAR_KEYS", "STATUS_LINE",
-           "STATUS_LINE_KEYS", "TOOL", "TUI", "TUI_DEFAULT", "Rendered", "bad_status_line",
+           "STATUS_LINE_KEYS", "TOOL", "TUI", "TUI_DEFAULT", "Rendered", "bad_plugin",
+           "bad_status_line",
            "bad_value",
            "claude_sets_tui", "claude_settings_files", "fold", "not_rendered",
            "own_settings_value", "own_settings_values", "passthrough_source", "provenance",

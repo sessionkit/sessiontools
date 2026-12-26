@@ -67,18 +67,20 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import math
 import os
 import re
 import stat
+import subprocess
 import sys
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from sessiontools import settings
 from sessiontools.claude_code import WHY_WIDTH, Session, command_words
@@ -87,6 +89,8 @@ from sessiontools.claude_code import WHY_WIDTH, Session, command_words
 RECORD = "park.json"
 #: The contract version this reader and writer speak.
 VERSION = 1
+#: How long a clean park sleeps the seat's hearing, in seconds.
+SLEEP_SECONDS = 180
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -165,6 +169,9 @@ class Record:
     keep_until: float | None = None
     keep_why: str | None = None
     promises: Mapping[str, Any] = field(default_factory=dict)
+    hearing_until: float | None = None
+    note_digest: str | None = None
+    shown: tuple[str, ...] | None = None
 
     @property
     def clean(self) -> bool:
@@ -184,7 +191,19 @@ class Record:
             "promises": dict(self.promises),
             "checks": [c.to_dict() for c in self.checks],
             "clean": self.clean,
+            "hearing_until": self.hearing_until,
+            "note_digest": self.note_digest,
+            "shown": None if self.shown is None else list(self.shown),
         }
+
+
+def parked_clean(checks: Iterable[Check]) -> bool:
+    """True when CHECKS hold `tree` and `work` and both read PASS; a missing
+    one is not clean, and no other check is read. The one gate: the park's
+    sleep and its read of what waits, the idle tick's close and the
+    starter's last park all read it, so they cannot drift."""
+    named = {c.name: c for c in checks}
+    return all(n in named and named[n].word == PASS for n in ("tree", "work"))
 
 
 def record_path(sid: str, env: Mapping[str, str] | None = None) -> Path:
@@ -250,7 +269,21 @@ def parse(text: str, sid: str) -> tuple[Record | None, str]:
     promises = data.get("promises")
     if not isinstance(promises, dict):
         return None, "promises is not an object"
-    record = Record(sid, parked_at, ended, why, tuple(checks), letter, keep, keep_why, promises)
+    heard_raw = data.get("hearing_until")
+    heard = _number(heard_raw)
+    if heard_raw is not None and heard is None:
+        return None, "hearing_until is not a time"
+    digest_raw = data.get("note_digest")
+    if digest_raw is not None and not isinstance(digest_raw, str):
+        return None, "note_digest is not text"
+    shown_raw = data.get("shown")
+    shown = None
+    if shown_raw is not None:
+        if not isinstance(shown_raw, list) or not all(isinstance(x, str) for x in shown_raw):
+            return None, "shown is not a list of ids"
+        shown = tuple(shown_raw)
+    record = Record(sid, parked_at, ended, why, tuple(checks), letter, keep, keep_why, promises,
+                    heard, digest_raw, shown)
     if data.get("clean") is not record.clean:
         return None, "clean does not agree with the checks"
     return record, ""
@@ -297,12 +330,102 @@ def write(record: Record, env: Mapping[str, str] | None = None) -> Path:
 
 # --- the transcript ---------------------------------------------------------------
 
-#: A shell's command separators. A segment is what lies between them. The
-#: `&` of a redirection (`2>&1`, `&>file`) is not one.
-_SEPARATORS = re.compile(r"&&|\|\||(?<![>&])&(?!>)|[;|\n]")
 #: Forms that can run or write something a segment's words do not show:
-#: command substitution and redirection. A command holding any is work.
+#: command substitution and redirection. A command holding any is work. They
+#: count outside single quotes; inside double quotes only `$(` and a backtick.
 _HIDDEN = ("$(", "`", ">", "<")
+_HIDDEN_IN_DOUBLE = ("$(", "`")
+
+
+def shell_spans(command: str) -> list[tuple[int, int, int]]:
+    """(start, end, next) of each segment of COMMAND: its text is
+    command[start:end]; the next segment starts at `next`. A separator (`&&`,
+    `||`, `&`, `;`, `|`, newline) counts only outside single quotes, double
+    quotes and a backslash escape. The `&` of a redirection (`2>&1`, `&>file`)
+    is not one. A `#` that starts a word, outside quotes, is a comment to the
+    end of its line: no quote or separator in it counts, and its newline
+    still separates. An unbalanced quote makes the rest one segment."""
+    spans, start, i, n = [], 0, 0, len(command)
+    while i < n:
+        c = command[i]
+        if c == "\\":
+            i += 2
+        elif _comment_at(command, i):
+            i = _line_end(command, i)
+        elif c in "'\"":
+            close = _closing(command, c, i + 1)
+            if close == -1:
+                break
+            i = close + 1
+        elif command.startswith(("&&", "||"), i):
+            spans.append((start, i, i + 2))
+            start = i = i + 2
+        elif c in ";|\n" or (c == "&" and (i == 0 or command[i - 1] not in ">&")
+                             and command[i + 1:i + 2] != ">"):
+            spans.append((start, i, i + 1))
+            start = i = i + 1
+        else:
+            i += 1
+    spans.append((start, n, n))
+    return spans
+
+
+def _comment_at(text: str, at: int) -> bool:
+    """A `#` at AT that starts a word: bash reads it as a comment."""
+    return text[at] == "#" and (at == 0 or text[at - 1] in " \t\n;&|()")
+
+
+def _line_end(text: str, at: int) -> int:
+    """Index of the newline after AT, or the end of TEXT."""
+    end = text.find("\n", at)
+    return len(text) if end == -1 else end
+
+
+def _closing(text: str, quote: str, at: int) -> int:
+    """Index of the QUOTE that closes one opened before AT, or -1. A backslash
+    escapes inside double quotes, not inside single."""
+    while at < len(text):
+        if text[at] == "\\" and quote == '"':
+            at += 2
+        elif text[at] == quote:
+            return at
+        else:
+            at += 1
+    return -1
+
+
+def shell_segments(command: str) -> list[str]:
+    """The segments of COMMAND between its separators, quote-aware."""
+    return [command[a:b] for a, b, _ in shell_spans(command)]
+
+
+def has_hidden(command: str) -> bool:
+    """True when COMMAND holds a substitution or redirection that runs: not
+    one inside single quotes; inside double quotes only `$(` and a backtick.
+    A comment (see shell_spans) hides nothing. A quote that never closes is
+    True: what it swallows cannot be read, so it is never "no work"."""
+    quote, i, n = "", 0, len(command)
+    while i < n:
+        c = command[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            if c == quote:
+                quote = ""
+            elif quote == '"' and command.startswith(_HIDDEN_IN_DOUBLE, i):
+                return True
+        elif _comment_at(command, i):
+            i = _line_end(command, i)
+            continue
+        elif c in "'\"":
+            quote = c
+        elif c in "`<>" or command.startswith("$(", i):
+            return True
+        i += 1
+    return bool(quote)
+
+
 #: A background completion names the call it finished.
 _TOOL_USE_ID = re.compile(r"<tool-use-id>\s*([^<\s]+)\s*</tool-use-id>")
 
@@ -317,9 +440,9 @@ def is_not_work(command: object) -> bool:
     separators starts with a NOT_WORK command or is the IDLE_TIMER. A
     command with a substitution or a redirection, an empty one, or one that
     is not text, is work."""
-    if not isinstance(command, str) or any(h in command for h in _HIDDEN):
+    if not isinstance(command, str) or has_hidden(command):
         return False
-    segments = [s for s in _SEPARATORS.split(command) if s.strip()]
+    segments = [s for s in shell_segments(command) if s.strip()]
     return bool(segments) and all(_not_work_words(command_words(s)) for s in segments)
 
 
@@ -335,13 +458,10 @@ def park_tail(command: object) -> str | None:
     whatever ran after it, inside the same call."""
     if not isinstance(command, str):
         return None
-    tail, start = None, 0
-    for sep in [*_SEPARATORS.finditer(command), None]:
-        end = sep.start() if sep else len(command)
+    tail = None
+    for start, end, _ in shell_spans(command):
         if _is_park(command_words(command[start:end])):
             tail = command[start:]
-        if sep:
-            start = sep.end()
     return tail
 
 
@@ -354,9 +474,9 @@ def runs_park(command: object) -> bool:
 def _label(name: str, tool_input: Mapping[str, Any]) -> str:
     """What a call was, short: `Bash git commit -m x` cut to WHY_WIDTH."""
     if name == "Bash" and isinstance(tool_input.get("command"), str):
-        for segment in _SEPARATORS.split(tool_input["command"]):
+        for segment in shell_segments(tool_input["command"]):
             words = command_words(segment)
-            if words and (not _not_work_words(words) or any(h in segment for h in _HIDDEN)):
+            if words and (not _not_work_words(words) or has_hidden(segment)):
                 return f"{name} {' '.join(words)}"[:WHY_WIDTH]
     return name[:WHY_WIDTH]
 
@@ -485,23 +605,97 @@ def transcript_facts(lines: Iterable[str]) -> Facts:
                     if call is not None and call.at_result is None:
                         call.at_result = at
                 continue
-            if rec.get("isMeta") is True:
+            turn = turn_start(rec)
+            if turn is None:
                 continue
-            origin = rec.get("origin")
-            label = origin.get("kind") if isinstance(origin, dict) else None
-            facts.turns.append(TurnStart(at, label if isinstance(label, str) and label
-                                         else "no origin"))
+            facts.turns.append(turn)
             _done(facts, _text(content), at)
         elif kind == "attachment":
-            queued = rec.get("attachment")
-            if not isinstance(queued, dict) or queued.get("type") != "queued_command":
+            turn = turn_start(rec)
+            if turn is None:
                 continue
-            origin = queued.get("origin")
-            label = origin.get("kind") if isinstance(origin, dict) else queued.get("commandMode")
-            facts.turns.append(TurnStart(at, f"queued {label}" if isinstance(label, str) and label
-                                         else "queued"))
-            _done(facts, _text(queued.get("prompt")), at)
+            facts.turns.append(turn)
+            _done(facts, _text(rec["attachment"].get("prompt")), at)
     return facts
+
+
+def turn_start(rec: dict) -> TurnStart | None:
+    """The turn REC starts, else None: the one rule both transcript readers
+    use. REC is a dict that is not a sidechain and has a timestamp. A user
+    record that is not results-only and not `isMeta` starts one; so does a
+    `queued_command` attachment."""
+    at = _when(rec["timestamp"])
+    if at is None:
+        return None
+    kind = rec.get("type")
+    if kind == "user":
+        message = rec.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if _results_only(content) or rec.get("isMeta") is True:
+            return None
+        origin = rec.get("origin")
+        label = origin.get("kind") if isinstance(origin, dict) else None
+        return TurnStart(at, label if isinstance(label, str) and label else "no origin")
+    if kind == "attachment":
+        queued = rec.get("attachment")
+        if not isinstance(queued, dict) or queued.get("type") != "queued_command":
+            return None
+        origin = queued.get("origin")
+        label = origin.get("kind") if isinstance(origin, dict) else queued.get("commandMode")
+        return TurnStart(at, f"queued {label}" if isinstance(label, str) and label
+                         else "queued")
+    return None
+
+
+def _tail_lines(fh: BinaryIO, chunk: int) -> Iterator[bytes]:
+    """FH's complete lines, last first, read backwards in CHUNK-byte
+    blocks. A final line with no newline counts; a line is yielded only
+    once whole, as bytes. A line longer than a block is kept as its pieces
+    and joined once, so its cost is linear in its length, not quadratic."""
+    fh.seek(0, os.SEEK_END)
+    pos = fh.tell()
+    pending: list[bytes] = []   # the line being read back, its pieces last first
+    while pos > 0:
+        size = min(chunk, pos)
+        pos -= size
+        fh.seek(pos)
+        block = fh.read(size)
+        if not block:
+            break
+        cut = block.rfind(b"\n")
+        if cut < 0:     # all of it belongs to the pending line: joined once, when whole
+            pending.append(block)
+            continue
+        line = block[cut + 1:] + b"".join(reversed(pending))
+        if line:
+            yield line
+        parts = block[:cut].split(b"\n")
+        for line in reversed(parts[1:]):
+            if line:
+                yield line
+        pending = [parts[0]]
+    rest = b"".join(reversed(pending))
+    if rest:
+        yield rest
+
+
+def turn_after_tail(fh: BinaryIO, at: float, chunk: int = 65536) -> bool:
+    """A turn started after AT, read from FH's end: the last record that
+    starts a turn decides, and nothing before it is read. Lines are passed
+    over as `transcript_facts` passes them; no turn at all is False."""
+    for raw in _tail_lines(fh, max(1, chunk)):
+        try:
+            rec = json.loads(raw.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("isSidechain") is True:
+            continue
+        if _when(rec.get("timestamp")) is None:
+            continue
+        turn = turn_start(rec)
+        if turn is not None:
+            return turn.at > at
+    return False
 
 
 def _done(facts: Facts, text: str, at: float) -> None:
@@ -527,6 +721,22 @@ def read_transcript(sid: str, cwd: str | None,
         return None
 
 
+def read_turn_after(sid: str, cwd: str | None, at: float,
+                    env: Mapping[str, str] | None = None) -> bool | None:
+    """A turn started after AT in SID's transcript, found as
+    `read_transcript` finds it but read from its tail. None when there is
+    none, or it cannot be read."""
+    from sessiontools import window
+    path = window.transcript_path(cwd, sid, env)
+    if path is None:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            return turn_after_tail(fh, at)
+    except OSError:
+        return None
+
+
 # --- work_ended_at and unpark -----------------------------------------------------
 
 def clock(at: float) -> str:
@@ -537,6 +747,55 @@ def clock(at: float) -> str:
 def stamp(at: float) -> str:
     """AT as local ISO 8601, to the second."""
     return datetime.fromtimestamp(at).astimezone().isoformat(timespec="seconds")
+
+
+def _run_pager(argv: list[str], env: Mapping[str, str]) -> tuple[int, str]:
+    done = subprocess.run(argv, env=dict(env), capture_output=True, text=True, timeout=30,
+                          stdin=subprocess.DEVNULL, check=False)
+    return done.returncode, (done.stdout or "") + (done.stderr or "")
+
+
+def sleep_hearing(until: float, env: Mapping[str, str], run: Any = None) -> tuple[bool, str]:
+    """`pager focus sleep --until ISO` for this seat -> (True, "") or (False,
+    why). RUN is the test seam: (argv, env) -> (returncode, text). Never raises."""
+    argv = ["pager", "focus", "sleep", "--until", stamp(until)]
+    try:
+        code, text = (run or _run_pager)(argv, env)
+    except Exception as e:  # noqa: BLE001 - any failure is a failed sleep
+        return False, type(e).__name__
+    if code == 0:
+        return True, ""
+    lines = (text or "").strip().splitlines()
+    return False, lines[0].strip() if lines else f"exit {code}"
+
+
+def _hearing_line(word: str, rest: str) -> str:
+    return f"{'hearing':<10}{word:<6}{rest}"
+
+
+def hearing(on_key: bool, record: Record | None, checks: tuple[Check, ...],
+            now: float) -> str | None:
+    """The `hearing` line, or None when ON_KEY is False. Pure."""
+    if not on_key:
+        return None
+    until = record.hearing_until if record is not None else None
+    if until is not None and until > now:
+        return _hearing_line("off", f"until {clock(until)}")
+    bad = [c for c in checks if c.name in ("tree", "work") and c.word != PASS]
+    if bad:
+        return _hearing_line("on", "; ".join(f"{c.name} {c.word}: {c.why}" for c in bad))
+    if until is not None:
+        return _hearing_line("on", f"since {clock(until)}")
+    return _hearing_line("on", "no sleep on record")
+
+
+def _key(sid: str, env: Mapping[str, str]) -> tuple[bool, str | None]:
+    """The seat's `idle.park_close` -> (key, why unreadable or None)."""
+    from sessiontools import idle
+    try:
+        return idle.park_close(sid, env), None
+    except Exception as e:  # noqa: BLE001 - unreadable counts as on, with no sleep
+        return True, _hearing_line("on", f"settings unreadable ({type(e).__name__})")
 
 
 def work_ended(facts: Facts | None, now: float, prior: Record | None = None,
@@ -626,15 +885,145 @@ def unparked(record: Record, facts: Facts | None,
 # that the seat is not clean. `run_checks` runs all five in order, each even
 # after an earlier one fails, and a check that raises reads UNKNOWN.
 
-def _count(names: list[str], limit: int = 3) -> str:
-    """Up to LIMIT of NAMES, then `+N more`."""
+def _count(names: list[str], limit: int | None = 3) -> str:
+    """Up to LIMIT of NAMES, then `+N more`; LIMIT None names them all."""
+    if limit is None:
+        return ", ".join(names)
     more = f" +{len(names) - limit} more" if len(names) > limit else ""
     return ", ".join(names[:limit]) + more
 
 
+# --- the note to the store -------------------------------------------------------
+
+def _bracket(mid: str) -> str:
+    """MID in angle brackets, added when it has none."""
+    return mid if mid.startswith("<") else "<" + mid + ">"
+
+
+def note_lines(world: World, checks: tuple[Check, ...], asks: list[str],
+               moves: list[str] | None = None) -> list[str]:
+    """What the store is told, or []: each of tree and work not PASS, read
+    again whole; else one `untaken <ID>` line per ask, then one `unanswered <ID>` per move. A second read that
+    raises never stops the park: the line is then the check's own, cut."""
+    lines: list[str] = []
+    words = {c.name: c.word for c in checks}
+    for first in checks:
+        name = first.name
+        if name in ("tree", "work") and first.word != PASS:
+            c = first
+            with contextlib.suppress(Exception):
+                if name == "tree":
+                    cwd = world.session.cwd if world.session else None
+                    c = check_tree(cwd, world.git, whole=True)
+                else:
+                    c = check_work(world.session, world.table, world.facts, world.listeners,
+                                   world.own_pid, whole=True)
+            lines.append(f"{name} {c.word}: {c.why}")
+    if lines:
+        return lines
+    if all(words.get(n) == PASS for n in ("tree", "work")):
+        for ask in asks:
+            lines.append(f"untaken {_bracket(ask)}")
+        for mv in moves or []:
+            lines.append(f"unanswered {_bracket(mv)}")
+    return lines
+
+
+def digest(lines: list[str]) -> str:
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+
+
+def _run_atom(args: list[str], stdin: str | None,
+              env: Mapping[str, str]) -> tuple[int, str, str]:
+    from sessiontools.maintainer import start
+    return start.run_atom(args, env, stdin=stdin)
+
+
+def untaken(store: str, env: Mapping[str, str],
+            run: Any = None) -> tuple[list[str], str | None]:
+    """The asks waiting at STORE, and None; or [] and why they were not read."""
+    asks, _moves, why = waited(store, env, run)
+    return asks, why
+
+
+def waited(store: str, env: Mapping[str, str],
+           run: Any = None) -> tuple[list[str], list[str], str | None]:
+    """The asks and moves waiting at STORE, and None; or [], [] and why not read."""
+    args = ["store", "maintainer", "waiting", store, "--format", "json", "--dry-run"]
+    try:
+        code, out, err = (run or _run_atom)(args, None, env)
+    except Exception as e:  # noqa: BLE001 - never raises
+        return [], [], type(e).__name__
+    if code not in (0, 3):
+        first = ((err or "").strip().splitlines() or [""])[0].strip()
+        return [], [], f"exit {code}" + (f": {first}" if first else "")
+    try:
+        data = json.loads(out)
+    except ValueError:
+        data = None
+    if not isinstance(data, list):
+        return [], [], "not the JSON it promises"
+    found: list[str] = []
+    found_moves: list[str] = []
+    for row in data:
+        if not isinstance(row, dict):
+            return [], [], "not the JSON it promises"
+        if row.get("store") != store:
+            continue
+        if row.get("not_read"):
+            return [], [], (str(row["not_read"]).strip().splitlines() or ["not read"])[0]
+        asks = row.get("asks")
+        if not isinstance(asks, list) or not all(isinstance(a, str) for a in asks):
+            return [], [], "not the JSON it promises"
+        moves = row.get("moves", [])
+        if not isinstance(moves, list) or not all(isinstance(m, str) for m in moves):
+            return [], [], "not the JSON it promises"
+        found = list(asks)
+        found_moves = list(moves)
+    return found, found_moves, None
+
+
+def note_title(lines: list[str]) -> str:
+    bad = [" ".join(ln.split(":", 1)[0].split()[:2]) for ln in lines
+           if not ln.startswith(("untaken ", "unanswered "))]
+    if bad:
+        return "Parked unclean: " + "; ".join(bad)
+    n = sum(ln.startswith("untaken ") for ln in lines)
+    m = sum(ln.startswith("unanswered ") for ln in lines)
+    parts = []
+    if n or not m:
+        parts.append(f"{n} ask{'' if n == 1 else 's'} untaken")
+    if m:
+        parts.append(f"{m} move{'' if m == 1 else 's'} unanswered")
+    return "Parked with " + ", ".join(parts)
+
+
+def send_note(store: str, seat: str, sid: str, parked_at: float, lines: list[str],
+              env: Mapping[str, str], run: Any = None) -> tuple[bool, str]:
+    """One `note` atom to STORE. (True, its id) or (False, why): the last
+    line atom wrote to stderr, where its refusal is. Never raises."""
+    body = "\n".join([f"{seat} ({sid[:8]}) parked at {clock(parked_at)}.", "", *lines])
+    doc = json.dumps({"type": "note", "title": note_title(lines), "body": body,
+                      "park": sid})
+    try:
+        code, out, err = (run or _run_atom)(
+            ["new", "--send", "--file", "-", "--to", store], doc, env)
+    except Exception as e:  # noqa: BLE001 - never raises
+        return False, type(e).__name__
+    if code == 0:
+        got = [ln.strip() for ln in (out or "").splitlines() if ln.strip()]
+        return True, got[-1] if got else ""
+    said = [ln.strip() for ln in (err or "").splitlines() if ln.strip()]
+    return False, said[-1] if said else f"exit {code}"
+
+
+def _note_line(word: str, rest: str) -> str:
+    return f"{'note':<10}{word:<6}{rest}"
+
+
 # 3.1 tree -------------------------------------------------------------------------
 
-def check_tree(cwd: str | None, git: Any = None) -> Check:
+def check_tree(cwd: str | None, git: Any = None, whole: bool = False) -> Check:
     """No unsaved work where the seat sits. A task seat: the task's
     `worktree/` and its store at the task dir, read as `session reap` reads
     its tail. No task: the same read on the cwd itself (`worktree/` if it
@@ -648,9 +1037,9 @@ def check_tree(cwd: str | None, git: Any = None) -> Check:
     if problem:
         return Check("tree", UNKNOWN, problem)
     if task is not None:
-        parts, prefix = reap.tail_parts(task.dir, git, "store"), f"task {task.task_id}: "
+        parts, prefix = reap.tail_parts(task.dir, git, "store", whole), f"task {task.task_id}: "
     else:
-        parts, prefix = reap.tail_parts(Path(cwd), git, "cwd"), "no task: "
+        parts, prefix = reap.tail_parts(Path(cwd), git, "cwd", whole), "no task: "
     problems = [p.detail for p in parts if p.state != reap.PART_CLEAN]
     if any(p.state == reap.PART_DIRTY for p in parts):
         return Check("tree", FAIL, prefix + "; ".join(problems))
@@ -678,7 +1067,8 @@ def _listener_text(pid: int, table: dict, kids: dict[int, list[int]],
 
 
 def check_work(session: Session | None, table: dict, facts: Facts | None,
-               listeners: object = None, own_pid: int | None = None) -> Check:
+               listeners: object = None, own_pid: int | None = None,
+               whole: bool = False) -> Check:
     """No running work other than listeners. Three reads:
 
     - THE PROCESSES under the seat's claude process, sorted as the pane
@@ -716,7 +1106,7 @@ def check_work(session: Session | None, table: dict, facts: Facts | None,
                 if not claude_code.is_tool_shell(proc.command) or proc.pid in own:
                     continue
                 work = claude_code.sort_tool_shell(proc.pid, table, kids, tokens,
-                                                   also_listener=is_idle_timer)
+                                                   also_listener=is_idle_timer, whole=whole)
                 if work is None:
                     found.append(_listener_text(proc.pid, table, kids, tokens))
                 else:
@@ -729,7 +1119,7 @@ def check_work(session: Session | None, table: dict, facts: Facts | None,
         fails.extend(f"background agent {c.id} running: no completion seen"
                      for c in facts.open_background())
     if fails:
-        return Check("work", FAIL, _count(fails))
+        return Check("work", FAIL, _count(fails, None if whole else 3))
     if unknowns:
         return Check("work", UNKNOWN, "; ".join(unknowns))
     if found:
@@ -923,6 +1313,74 @@ def _supersede(mail: list[tuple[Path, str, str, str]]) -> tuple[set[str], list[s
     return hidden, refused
 
 
+@dataclass(frozen=True)
+class Unread:
+    """What SID's session box holds unread (`unread_mail`). VERDICT is the
+    word the box alone gives when it settles the check without a scan (no
+    box: PASS; box unknown or not a maildir: UNKNOWN), else None. IDS are the
+    unread Message-IDs, bare; a message with no Message-ID is named by its
+    file, in NAMELESS. SHOWN is both, in the box's order, as a check names
+    them (`<id>`, or the file). UNKNOWNS name what could not be read;
+    REFUSED is the refused supersedes' carriers."""
+
+    verdict: Check | None
+    ids: tuple[str, ...] = ()
+    nameless: tuple[str, ...] = ()
+    shown: tuple[str, ...] = ()
+    unknowns: tuple[str, ...] = ()
+    refused: tuple[str, ...] = ()
+
+
+def unread_mail(sid: str, env: Mapping[str, str] | None = None, run: Any = None) -> Unread:
+    """The unread mail in SID's session box, by the rule `check_mail` keeps
+    (its docstring): the one scan, so `session reap --class idle` reads
+    unread mail exactly as a park does."""
+    from sessiontools import operator, reap
+    env = os.environ if env is None else env
+    asked = operator.message_path(sid, env, run=run)
+    box = Path(asked.path) if asked.path else None
+    if asked.no_box:
+        return Unread(Check("mail", PASS, "no session box: nothing was ever delivered"))
+    if box is None:
+        return Unread(Check("mail", UNKNOWN, f"session box unknown: {asked.why}"))
+    if reap.stat_mode(box) is None:   # raises where the root cannot be searched
+        return Unread(Check("mail", PASS, "no session box: nothing was ever delivered"))
+    if not ((box / "new").is_dir() and (box / "cur").is_dir()):
+        return Unread(Check("mail", UNKNOWN, "session box unreadable (not a maildir)"))
+    unknowns: list[str] = []
+    try:
+        read = read_ids(sid, env)
+        files = [p for d in ("new", "cur") for p in sorted((box / d).iterdir())
+                 if (mode := reap.stat_mode(p)) is not None and stat.S_ISREG(mode)]
+    except OSError as e:
+        read, files = set(), []
+        unknowns.append(f"session box or marks unreadable ({type(e).__name__})")
+    mail: list[tuple[Path, str, str, str]] = []
+    for p in files:
+        info = _INFO.search(p.name)
+        if info and "D" in info.group(1):
+            continue
+        try:
+            mail.append((p, *_headers(p)))
+        except (OSError, ValueError) as e:
+            unknowns.append(f"{p.name} unreadable ({type(e).__name__})")
+    superseded, refused = _supersede(mail)
+    ids: list[str] = []
+    nameless: list[str] = []
+    shown: list[str] = []
+    for p, mid, _sup, _frm in mail:
+        if mid and mid in superseded:
+            continue
+        if not mid:
+            nameless.append(p.name)
+            shown.append(p.name)
+        elif mid not in read:
+            ids.append(mid)
+            shown.append(f"<{mid}>")
+    return Unread(None, tuple(ids), tuple(nameless), tuple(shown), tuple(unknowns),
+                  tuple(refused))
+
+
 def check_mail(sid: str, env: Mapping[str, str] | None = None,
                subscribe: list[str] | None = None, run: Any = None) -> Check:
     """No unread mail in SID's session box, by the rule `message list
@@ -943,52 +1401,22 @@ def check_mail(sid: str, env: Mapping[str, str] | None = None,
     The box is where sessionmail says it is (`message path SID`, under
     ENV; RUN replaces subprocess.run): no box is a PASS, nothing was ever
     delivered; no answer at all (no `message`, a timeout, an old one) is
-    UNKNOWN, naming why. The mail root is never spelled here."""
-    from sessiontools import operator, reap
+    UNKNOWN, naming why. The mail root is never spelled here. The scan is
+    `unread_mail`."""
     env = os.environ if env is None else env
-    asked = operator.message_path(sid, env, run=run)
-    box = Path(asked.path) if asked.path else None
-    unread: list[str] = []
-    unknowns: list[str] = []
-    if asked.no_box:
-        verdict = Check("mail", PASS, "no session box: nothing was ever delivered")
-    elif box is None:
-        verdict = Check("mail", UNKNOWN, f"session box unknown: {asked.why}")
-    elif reap.stat_mode(box) is None:   # raises where the root cannot be searched
-        verdict = Check("mail", PASS, "no session box: nothing was ever delivered")
-    elif not ((box / "new").is_dir() and (box / "cur").is_dir()):
-        verdict = Check("mail", UNKNOWN, "session box unreadable (not a maildir)")
+    found = unread_mail(sid, env, run)
+    if found.verdict is not None:
+        verdict = found.verdict
     else:
-        try:
-            read = read_ids(sid, env)
-            files = [p for d in ("new", "cur") for p in sorted((box / d).iterdir())
-                     if (mode := reap.stat_mode(p)) is not None and stat.S_ISREG(mode)]
-        except OSError as e:
-            read, files = set(), []
-            unknowns.append(f"session box or marks unreadable ({type(e).__name__})")
-        mail: list[tuple[Path, str, str, str]] = []
-        for p in files:
-            info = _INFO.search(p.name)
-            if info and "D" in info.group(1):
-                continue
-            try:
-                mail.append((p, *_headers(p)))
-            except (OSError, ValueError) as e:
-                unknowns.append(f"{p.name} unreadable ({type(e).__name__})")
-        superseded, refused = _supersede(mail)
-        for p, mid, _sup, _frm in mail:
-            if mid and mid in superseded:
-                continue
-            if not mid:
-                unread.append(p.name)
-            elif mid not in read:
-                unread.append(f"<{mid}>")
-        if refused:
-            plural = "s" if len(refused) > 1 else ""
-            unknowns.append(f"{len(refused)} refused supersede{plural}: {_count(refused)}")
+        unknowns = list(found.unknowns)
+        unread = list(found.shown)
+        if found.refused:
+            plural = "s" if len(found.refused) > 1 else ""
+            unknowns.append(f"{len(found.refused)} refused supersede{plural}: "
+                            f"{_count(list(found.refused))}")
         if unread:
             why = f"{len(unread)} unread: {_count(unread)}"
-            if refused:
+            if found.refused:
                 why += f"; {unknowns[-1]}"
             verdict = Check("mail", FAIL, why)
         elif unknowns:
@@ -1116,6 +1544,18 @@ work_ended_at is the end of the last real work, never the park: parking
 again with no work since keeps it, so parking buys no time. Nothing here
 computes a deadline, kills, mails or writes config.
 
+A seat whose own layers set idle.park_close also gets a `hearing` line: off
+until T (a clean tree and work slept its hearing 3 min), or on, and why.
+--check prints it too and sleeps nothing. A seat without the key gets none.
+
+A seat that serves a store (a name `STORE+role`) with the key on also
+tells it once. When tree or work is not PASS, one `note` atom goes to the
+store with each failing line whole; a clean park with asks untaken sends
+one naming them, and the moves unanswered. The record's `shown` lists the ids
+the park read (asks, then moves), [] when none waited, null when it did not read.
+The `note` line says sent, told (the same digest as the
+last park: nothing sent) or fail (not read, or not sent: the next park tries again).
+
 --keep-until T --why R records a request to be kept until T, an absolute
 ISO 8601 time with an offset (2030-06-09T17:00:00+00:00, or Z). Nothing
 acts on it here. A park without it clears it.
@@ -1178,7 +1618,8 @@ def report(sid: str, name: str | None, record: Record | None, read_why: str,
     return Report(sid, name, record, gone.why if gone else None, checks, gone)
 
 
-def render_text(rep: Report) -> str:
+def render_text(rep: Report, hearing_line: str | None = None,
+                note_line: str | None = None) -> str:
     lines = []
     if rep.parked and rep.record is not None:
         r = rep.record
@@ -1190,10 +1631,17 @@ def render_text(rep: Report) -> str:
     lines += [f"  {c.name:<10}{c.word:<9}{c.why}" for c in rep.checks]
     if rep.parked and rep.record is not None and rep.record.keep_until is not None:
         lines.append(f"keep until: {stamp(rep.record.keep_until)} (why: {rep.record.keep_why})")
+    if hearing_line is not None:
+        lines.append(hearing_line)
+    if note_line is not None:
+        lines.append(note_line)
+    if rep.parked and rep.record is not None and rep.record.shown:
+        lines += [f"{'shown':<10}{i}" for i in rep.record.shown]
     return "\n".join(lines)
 
 
-def render_json(rep: Report) -> str:
+def render_json(rep: Report, hearing_line: str | None = None,
+                note_line: str | None = None) -> str:
     gone = rep.unparked
     return json.dumps({
         "v": VERSION,
@@ -1205,6 +1653,8 @@ def render_json(rep: Report) -> str:
         "clean": rep.clean,
         "checks": [c.to_dict() for c in rep.checks],
         "record": rep.record.to_dict() if rep.record is not None else None,
+        "hearing": hearing_line,
+        "note": note_line,
     })
 
 
@@ -1244,7 +1694,8 @@ def _err(text: str) -> None:
 
 def main(argv: list[str], *, env: Mapping[str, str] | None = None,
          rows: Any = None, table: Any = None, now: float | None = None,
-         listeners: Any = None, own_pid: int | None = None, git: Any = None) -> int:
+         listeners: Any = None, own_pid: int | None = None, git: Any = None,
+         pager: Any = None, atom: Any = None) -> int:
     """`session park` and `session park --check [SEAT]`. ENV, ROWS (a callable
     giving `listing.rows()`), TABLE (a callable giving the process table with
     commands), NOW, LISTENERS (a callable giving the listener list), OWN_PID
@@ -1255,7 +1706,8 @@ def main(argv: list[str], *, env: Mapping[str, str] | None = None,
     caller must not read a crash as a park."""
     try:
         return _main(argv, env=env, rows=rows, table=table, now=now,
-                     listeners=listeners, own_pid=own_pid, git=git)
+                     listeners=listeners, own_pid=own_pid, git=git, pager=pager,
+                     atom=atom)
     except Exception as e:  # noqa: BLE001 - any crash is no verdict, exit 2
         _err(f"internal error ({type(e).__name__}: {e}): no verdict")
         return EXIT_USAGE
@@ -1286,11 +1738,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _main(argv: list[str], *, env: Mapping[str, str] | None, rows: Any, table: Any,
-          now: float | None, listeners: Any, own_pid: int | None, git: Any) -> int:
+          now: float | None, listeners: Any, own_pid: int | None, git: Any,
+          pager: Any = None, atom: Any = None) -> int:
     p = build_parser()
     a = p.parse_args(argv)
 
-    from sessiontools import claude_code
+    from sessiontools import claude_code, idle
     env = dict(os.environ) if env is None else env
     clock_now = time.time if now is None else (lambda: now)
     if rows is None:
@@ -1316,7 +1769,7 @@ def _main(argv: list[str], *, env: Mapping[str, str] | None, rows: Any, table: A
         if used:
             p.error(f"--check takes no park flags (got {', '.join(used)})")
         return _check(a.seat or None, a.json, env, rows, table, listeners,
-                      os.getpid() if own_pid is None else own_pid, git)
+                      os.getpid() if own_pid is None else own_pid, git, clock_now)
 
     try:
         promises = declare_promises(a.no_promises, a.promise, a.handed_on)
@@ -1350,9 +1803,52 @@ def _main(argv: list[str], *, env: Mapping[str, str] | None, rows: Any, table: A
     parked_at = clock_now()
     ended, ended_why = work_ended(facts, parked_at, prior,
                                   session.started_at if session else None)
+    on_key, unreadable = _key(sid, env)
+    heard = prior.hearing_until if on_key and prior and prior.hearing_until and \
+        prior.hearing_until > parked_at else None
+    failed = None
+    quiet = parked_clean(checks)
+    if on_key and unreadable is None and quiet and heard is None:
+        ok, why = sleep_hearing(parked_at + SLEEP_SECONDS, env, pager)
+        if ok:
+            heard = parked_at + SLEEP_SECONDS
+        else:
+            failed = _hearing_line("on", f"sleep failed: {why}")
+    digest_now: str | None = None
+    note_line: str | None = None
+    shown: tuple[str, ...] | None = None
+    store = None
+    if on_key and unreadable is None:
+        store = idle.store_box(settings.identity(sid, env)[1])
+    if store is not None:
+        prior_digest = prior.note_digest if prior else None
+        digest_now = prior_digest
+        asks: list[str] = []
+        moves: list[str] = []
+        why_not_read = None
+        if quiet:
+            asks, moves, why_not_read = waited(store, env, atom)
+            if why_not_read is None:
+                shown = tuple(dict.fromkeys(_bracket(x) for x in [*asks, *moves]))
+        if why_not_read is not None:
+            note_line = _note_line("fail", f"not read: {why_not_read}")
+        else:
+            lines = note_lines(world, checks, asks, moves)
+            if not lines:
+                digest_now = None
+            elif digest(lines) == prior_digest:
+                note_line = _note_line("told", "already")
+            else:
+                sent, said = send_note(store, settings.identity(sid, env)[1] or store, sid,
+                                       parked_at, lines, env, atom)
+                if sent:
+                    digest_now = digest(lines)
+                    note_line = _note_line("sent", f"to {store}: {note_title(lines)}")
+                else:
+                    note_line = _note_line("fail", f"not sent: {said}")
     record = Record(sid, parked_at, ended, ended_why, checks, a.letter,
                     keep_until, a.why.strip() if keep_until is not None and a.why else None,
-                    promises)
+                    promises, heard, digest_now, shown)
     try:
         write(record, env)
     except NoSessionDir as e:
@@ -1362,7 +1858,8 @@ def _main(argv: list[str], *, env: Mapping[str, str] | None, rows: Any, table: A
         _err(f"the write failed ({type(e).__name__}: {e}): nothing written")
         return EXIT_WRITE_FAILED
     rep = Report(sid, name, record, None, checks)
-    print(render_json(rep) if a.json else render_text(rep))
+    line = unreadable or failed or hearing(on_key, record, checks, parked_at)
+    print(render_json(rep, line, note_line) if a.json else render_text(rep, line, note_line))
     return EXIT_CLEAN if rep.clean else EXIT_NOT_CLEAN
 
 
@@ -1381,7 +1878,7 @@ def _own_seat(sid: str, env: Mapping[str, str], rows: Any) -> tuple[Session | No
 
 
 def _check(seat: str | None, as_json: bool, env: Mapping[str, str], rows: Any, table: Any,
-           listeners: Any, own_pid: int, git: Any) -> int:
+           listeners: Any, own_pid: int, git: Any, clock_now: Any) -> int:
     """`session park --check [SEAT]`: reads only, writes nothing."""
     from sessiontools import claude_code, listing
     me = claude_code.session_id(env)
@@ -1407,5 +1904,7 @@ def _check(seat: str | None, as_json: bool, env: Mapping[str, str], rows: Any, t
     if not own:
         checks = _other_seat_mail(checks, record)
     rep = report(sid, name, record, read_why, facts, session, checks)
-    print(render_json(rep) if as_json else render_text(rep))
+    on_key, unreadable = _key(sid, env)
+    line = unreadable or hearing(on_key, record, checks, clock_now())
+    print(render_json(rep, line) if as_json else render_text(rep, line))
     return rep.exit_code()

@@ -31,6 +31,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import settings_support
 from start_support import (
     FIXTURES,
     STUB_SID,
@@ -44,6 +45,7 @@ from start_support import (
     session_cmd,
     walled_bin,
     write_key_init_stub,
+    write_message_stub,
 )
 from test_start_run import (
     GOLDEN_FRONT_MATTER,
@@ -56,7 +58,7 @@ from test_start_run import (
 )
 
 from sessiontools import claude_code, start
-from sessiontools.start import pane, placement
+from sessiontools.start import pane, placement, realm
 from sessiontools.start.environment import (
     SESSION_IDENTITY_VARS,
     render_identity_unset,
@@ -106,23 +108,10 @@ def test_should_switch_doctrine():
     assert "pick one" in str(refused.value)
 
 
-def test_default_session_fills_in_a_name_only_outside_tmux():
-    """No target typed and no tmux around it: the default session, one
-    fixed name. A typed SESSION always wins; inside tmux an empty one stays
-    empty (the caller's own session)."""
-    assert placement.DEFAULT_TMUX_SESSION == "agents"
-    assert placement.default_session("", environ={}) == "agents"
-    assert placement.default_session("eng", environ={}) == "eng"
-    assert placement.default_session("", environ={"TMUX": "/x,1,2"}) == ""
-    assert placement.default_session("eng", environ={"TMUX": "/x,1,2"}) == "eng"
-
-
-def test_check_placeable_passes_whatever_default_session_returns():
-    """The library guard stays for a caller that skips `default_session`; a
-    caller that asks it first is never refused."""
+def test_check_placeable_refuses_nowhere_to_go():
+    """The library guard, for a caller with no session name."""
     placement.check_placeable("eng", environ={})
     placement.check_placeable("", environ={"TMUX": "/x,1,2"})
-    placement.check_placeable(placement.default_session("", environ={}), environ={})
     with pytest.raises(LaunchError) as refused:
         placement.check_placeable("", environ={})
     assert refused.value.code == EXIT_USAGE
@@ -221,12 +210,12 @@ class FakeTmux:
         monkeypatch.setattr(placement._tmux, "run", self.sequence)
         monkeypatch.setattr(placement, "run_tmux", self.single)
 
-    def sequence(self, arguments, env=None):
+    def sequence(self, arguments, socket=None, env=None):
         self.calls.append(list(arguments))
         self.envs[arguments[0]] = env
         return subprocess.CompletedProcess(arguments, self.returncode, self.printed, self.stderr)
 
-    def single(self, arguments, environ=None):
+    def single(self, arguments, environ=None, *, socket=None):
         self.calls.append(list(arguments))
         self.envs[arguments[0]] = environ
         if arguments[0] in self.fail:
@@ -258,11 +247,38 @@ def test_a_failure_before_placement_takes_the_message_file(tmp_path, monkeypatch
     """No `@id` printed: the window never opened, and its file goes."""
     message = a_message_file(tmp_path)
     FakeTmux(monkeypatch, printed="", returncode=1, stderr="no server")
-    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None: True)
+    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None, socket=None: True)
     with pytest.raises(LaunchError) as refused:
         place(tmp_path, message_file=message)
     assert "tmux new-window failed: no server" in str(refused.value)
     assert not os.path.exists(os.path.dirname(message))
+
+
+def test_lost_session_race_places_a_window(tmp_path, monkeypatch):
+    """Another start makes the session between `has-session` and our
+    `new-session`: the window goes into theirs, as into any session there."""
+    message = a_message_file(tmp_path)
+    calls, envs = [], []
+    answers = [(1, "", "duplicate session: eng\n"), (0, "@9 %3 4242\n", "")]
+
+    def run(arguments, socket=None, env=None):
+        calls.append(list(arguments))
+        envs.append(env)
+        return subprocess.CompletedProcess(arguments, *answers.pop(0))
+
+    monkeypatch.setattr(placement._tmux, "run", run)
+    monkeypatch.setattr(placement, "run_tmux", lambda arguments, environ=None, socket=None: "")
+    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None, socket=None: False)
+    caller = {"PATH": "/usr/bin", "CLAUDE_CODE_SESSION_ID": "parent"}
+    placed = placement.place_pane(
+        "session start scout", str(tmp_path), "eng", "scout", "t0k", False,
+        {"SESSION_START_ENTERED": "session start --in-tmux scout"},
+        message_file=message, environ=caller, boot_tag="kin")
+    assert [call[0] for call in calls] == ["new-session", "new-window"]
+    assert "set-environment" not in calls[1] and "@realm" not in calls[1]
+    assert envs[1] == caller
+    assert placed == placement.TmuxPlacement("eng", "scout", "@9", False, "%3", 4242)
+    assert os.path.exists(message)
 
 
 def test_a_failure_after_placement_never_robs_the_live_pane(tmp_path, monkeypatch, capsys):
@@ -271,7 +287,7 @@ def test_a_failure_after_placement_never_robs_the_live_pane(tmp_path, monkeypatc
     unwound - a window that exists is not a failure."""
     message = a_message_file(tmp_path)
     tmux = FakeTmux(monkeypatch, fail=("set-window-option", "switch-client"))
-    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None: True)
+    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None, socket=None: True)
     placed = place(tmp_path, switch=True, message_file=message)
     assert placed == placement.TmuxPlacement("eng", "scout", "@9", False, "%3", 4242)
     assert [call[0] for call in tmux.calls] == ["new-window", "set-window-option",
@@ -288,26 +304,25 @@ def test_one_sequence_places_names_and_keeps_a_failed_pane(tmp_path, monkeypatch
     name, both by the unique temporary name. After it, the window is its
     `@id` (TM-1658: every `-t` anchored, by `=` or `@`)."""
     tmux = FakeTmux(monkeypatch)
-    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None: False)
+    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None, socket=None: False)
     work = str(tmp_path / "work dir")
     placed = place(tmp_path, session="alpha", cwd=work,
                    handoff={"SESSION_START_ENTERED": "session start --in-tmux scout",
                             "SESSION_START_ENTERED_DIR": work})
     assert placed.created_session and placed.window_id == "@9"
-    assert tmux.calls[0] == ["new-session", "-d", "-s", "alpha"]
-    assert tmux.calls[1] == [
-        "new-window", "-d", "-P", "-F", placement.NEW_WINDOW_FORMAT, "-c", work,
-        "-t", "=alpha:", "-n", "ssp-t0k",
+    assert tmux.calls[0] == [
+        "new-session", "-d", "-P", "-F", placement.NEW_WINDOW_FORMAT, "-c", work,
+        "-s", "alpha", "-n", "ssp-t0k",
         "-e", "SESSION_START_ENTERED=session start --in-tmux scout",
         "-e", f"SESSION_START_ENTERED_DIR={work}",
         "session start scout",
+        ";", "set-environment", "-t", "=alpha:", "-u", "SESSION_START_ENTERED",
+        ";", "set-environment", "-t", "=alpha:", "-u", "SESSION_START_ENTERED_DIR",
         ";", "set-option", "-p", "-t", "=alpha:ssp-t0k", "remain-on-exit", "failed",
         ";", "rename-window", "-t", "=alpha:ssp-t0k", "scout"]
-    assert tmux.calls[2] == ["set-window-option", "-t", "@9", "automatic-rename", "off"]
-    # a CREATED session's window 0 is a bare shell: the agent's window is
-    # made current, so an attach lands on it
-    assert tmux.calls[3] == ["select-window", "-t", "@9"]
-    assert len(tmux.calls) == 4                               # no switch asked for
+    assert tmux.calls[1] == ["set-window-option", "-t", "@9", "automatic-rename", "off"]
+    # a CREATED session holds this window alone: nothing to select
+    assert len(tmux.calls) == 2                               # no switch asked for
     for call in tmux.calls:
         for at, word in enumerate(call):
             if word == "-t":
@@ -333,7 +348,7 @@ def test_a_tmux_without_remain_on_exit_failed_is_degraded_not_failed(
     message = a_message_file(tmp_path)
     tmux = FakeTmux(monkeypatch, printed="@4 %2 77\n", returncode=1,
                     stderr="unknown value: failed")
-    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None: True)
+    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None, socket=None: True)
     placed = place(tmp_path, message_file=message)
     assert placed.window_id == "@4" and os.path.exists(message)
     assert tmux.calls[1] == ["rename-window", "-t", "@4", "scout"]
@@ -353,7 +368,7 @@ def test_a_server_born_by_new_session_never_gets_the_callers_identity(
               # ST-118: and a keyed parent's signing block, the indexed family
               "GIT_CONFIG_KEY_0": "user.signingkey", "GIT_CONFIG_VALUE_0": "key::parent"}
     tmux = FakeTmux(monkeypatch)
-    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None: False)
+    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None, socket=None: False)
     place(tmp_path, session="alpha", environ=caller)
     born = tmux.envs["new-session"]
     assert not set(SESSION_IDENTITY_VARS) & set(born)
@@ -361,6 +376,8 @@ def test_a_server_born_by_new_session_never_gets_the_callers_identity(
     assert born == {"PATH": "/usr/bin", "HOME": "/home/x", "TERM": "xterm",
                     "GIT_CONFIG_GLOBAL": "/agent/gitconfig"}
     # narrow: only new-session is scrubbed; a new pane's env is the server's
+    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None, socket=None: True)
+    place(tmp_path, session="alpha", environ=caller)
     assert tmux.envs["new-window"]["CLAUDE_CODE_SESSION_ID"] == "parent-CLAUDE_CODE_SESSION_ID"
     assert caller["CLAUDE_CODE_SESSION_ID"] == "parent-CLAUDE_CODE_SESSION_ID"
 
@@ -369,34 +386,26 @@ def test_a_reused_session_selects_no_window(tmp_path, monkeypatch):
     """Someone may be looking at a session that already existed: its
     current window is theirs, so placement leaves it alone."""
     tmux = FakeTmux(monkeypatch)
-    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None: True)
+    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None, socket=None: True)
     placed = place(tmp_path, session="agents")
     assert not placed.created_session
     assert [call[0] for call in tmux.calls] == ["new-window", "set-window-option"]
 
 
-def test_a_failed_select_window_is_degraded_not_failed(tmp_path, monkeypatch, capsys):
-    FakeTmux(monkeypatch, fail=("select-window",))
-    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None: False)
-    placed = place(tmp_path, session="agents")
-    assert placed.created_session and placed.window_id == "@9"
-    assert "placed, but could not select the new window" in capsys.readouterr().err
-
-
 def test_session_exists_asks_has_session_anchored(monkeypatch):
     asked = []
 
-    def fake_run(arguments, env=None):
+    def fake_run(arguments, socket=None, env=None):
         asked.append(arguments)
         return subprocess.CompletedProcess(arguments, 1, "", "")
 
     monkeypatch.setattr(placement._tmux, "run", fake_run)
     assert placement.session_exists("alpha", environ={}) is False
-    assert asked == [["has-session", "-t", "=alpha"]]
+    assert asked == [["has-session", "-t", "=alpha:"]]
 
 
 def test_session_exists_with_no_tmux_installed_is_false(monkeypatch):
-    def missing(arguments, env=None):
+    def missing(arguments, socket=None, env=None):
         raise FileNotFoundError("tmux")
 
     monkeypatch.setattr(placement._tmux, "run", missing)
@@ -408,7 +417,7 @@ def test_tmux_runs_under_the_host_environ_never_the_venv(tmp_path, monkeypatch):
     package's venv hands that venv to every pane it ever creates."""
     seen = []
 
-    def fake_run(arguments, env=None):
+    def fake_run(arguments, socket=None, env=None):
         seen.append(env)
         return subprocess.CompletedProcess(arguments, 0, "", "")
 
@@ -440,16 +449,29 @@ def test_a_receipt_outside_tmux_says_how_to_attach():
                                 environ={})
     assert created == ("session start: placed scout in tmux window 'scout' (@5) of "
                        "session 'agents' (created) -- session id minted in the pane; "
-                       "attach: tmux attach -t agents")
+                       "attach: tmux attach -t '=agents:'")
     reused = placement.receipt("scout",
                                placement.TmuxPlacement("agents", "scout", "@6", False),
                                environ={})
     assert "of session 'agents' -- session" in reused
-    assert reused.endswith("; attach: tmux attach -t agents")
+    assert reused.endswith("; attach: tmux attach -t '=agents:'")
     odd = placement.receipt("scout",
                             placement.TmuxPlacement("my work", "scout", "@7", False),
                             environ={})
-    assert odd.endswith("; attach: tmux attach -t 'my work'")
+    assert odd.endswith("; attach: tmux attach -t '=my work:'")
+
+
+@pytest.mark.parametrize("socket, flag", [
+    ("/Users/Shared/tmux/kin", "-S /Users/Shared/tmux/kin "),
+    ("/s/my kin", "-S '/s/my kin' "),
+    ("kin", "-L kin "),
+    ("default", ""),
+    (None, ""),
+])
+def test_receipt_attach_names_the_server(socket, flag):
+    said = placement.receipt("scout", placement.TmuxPlacement("kin", "scout", "@5", True),
+                             environ={}, socket=socket)
+    assert said.endswith(f"; attach: tmux {flag}attach -t '=kin:'")
 
 
 # ---------- main, in-process: the outer launcher ------------------------------------------------
@@ -469,10 +491,11 @@ def outer(tmp_path, monkeypatch, *argv, front_matter="claude:\n  effort: high\n"
     calls = []
 
     def recorded(line, cwd, session, window, token, switch, handoff, message_file=None,
-                 environ=None):
+                 environ=None, socket=None, boot_tag=None, parent=""):
         calls.append(SimpleNamespace(line=line, cwd=cwd, session=session, window=window,
                                      token=token, handoff=dict(handoff),
-                                     message_file=message_file))
+                                     message_file=message_file,
+                                     socket=socket, boot_tag=boot_tag, parent=parent))
         return placement.TmuxPlacement(session, window, "@7", False, "%9", 4242)
 
     monkeypatch.setattr(start, "place_pane", recorded)
@@ -494,6 +517,99 @@ def test_the_outer_launcher_mints_nothing_and_hands_off_the_entered_line(
     assert re.fullmatch(r"[0-9a-f]{16}", call.token)
     assert no_session_dirs(tmp_path), "the outer launcher minted"
     assert capsys.readouterr().out.strip().endswith("-- session id minted in the pane")
+
+
+def test_without_wait_the_outer_launcher_returns_at_once_and_waits_on_nothing(
+        tmp_path, monkeypatch, capsys):
+    waited = []
+    monkeypatch.setattr(start.upwatch, "wait", lambda *a, **k: waited.append(a))
+    code, call, _state = outer(tmp_path, monkeypatch, "--in-tmux", "--no-switch", "scout")
+    assert code == EXIT_OK, capsys.readouterr().err
+    assert waited == []
+    assert "SESSIONTOOLS_UP" not in call.handoff
+
+
+def test_place_threads_the_socket(tmp_path, monkeypatch, capsys):
+    """`tmux.socket` set: the env check, the pane, the receipt and `--wait`
+    all go to that server. No tmux runs."""
+    for variable, name in (("HOME", "home"), ("TMPDIR", "tmp")):
+        (tmp_path / name).mkdir()
+        monkeypatch.setenv(variable, str(tmp_path / name))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    kin = str(tmp_path / "kin")
+    settings_support.write_session_settings(tmp_path / "home",
+                                            {"tmux": {"realm": "mine", "socket": kin}})
+    monkeypatch.setattr(realm, "server_tag", lambda *_a, **_k: "mine")
+    monkeypatch.setattr(start, "window_names", lambda *_a, **_k: [])
+    got: dict[str, object] = {}
+
+    def warnings(session, environ=None, *, socket=None):
+        got["environment_warnings"] = socket
+        return []
+
+    def waited(chan, pane, env, *, socket=None, trust=None):
+        got["upwatch.wait"] = socket
+        assert trust is None      # a plain --wait hands the wait no folder
+        return start.upwatch.Outcome("up")
+
+    real_wait_for = start.wait_for
+
+    def spied_wait_for(*args, socket=None, trust=None):
+        got["wait_for"] = socket
+        assert trust is None
+        return real_wait_for(*args, socket=socket, trust=trust)
+
+    def receipt(who, placed, environ=None, *, socket=None):
+        got["receipt"] = socket
+        return "placed"
+
+    monkeypatch.setattr(start, "environment_warnings", warnings)
+    monkeypatch.setattr(start.upwatch, "wait", waited)
+    monkeypatch.setattr(start, "wait_for", spied_wait_for)
+    monkeypatch.setattr(start, "receipt", receipt)
+    code, call, _state = outer(tmp_path, monkeypatch, "--tmux-target", "eng", "--wait",
+                               "scout")
+    assert code == EXIT_OK, capsys.readouterr().err
+    got["place_pane"] = call.socket
+    assert got == dict.fromkeys(
+        ["environment_warnings", "place_pane", "receipt", "wait_for", "upwatch.wait"], kin)
+
+
+@pytest.mark.parametrize("ended, code, stream, said", [
+    (start.upwatch.Outcome("up"), EXIT_OK, "out", "scout (pane %9, window scout) is up"),
+    (start.upwatch.Outcome("trust"), 4, "err", "Down then Enter trusts the folder"),
+    (start.upwatch.Outcome("mcp", "mailbridge"), 4, "err", "MCP approval for mailbridge"),
+    (start.upwatch.Outcome("slow"), 5, "err", "has not started after 60 s"),
+    (start.upwatch.Outcome("gone"), 6, "err", "closed before its session started"),
+    (start.upwatch.Outcome("dead", "3"), 6, "err", "died before its session started (status 3)"),
+])
+def test_wait_hands_the_pane_its_channel_waits_on_it_and_exits_with_the_outcome(
+        tmp_path, monkeypatch, capsys, ended, code, stream, said):
+    """`--wait`: the pane gets SESSIONTOOLS_UP=up-TOKEN, which its
+    SessionStart hook signals; the launcher waits on that channel and that
+    pane, on the host's environment (no credential), and says how it went
+    on one line: stdout when up, stderr else (sessiontools.start.upwatch)."""
+    waited = []
+
+    def wait(chan, pane, env, **kwargs):
+        waited.append((chan, pane, env))
+        return ended
+
+    monkeypatch.setattr(start.upwatch, "wait", wait)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-never-handed-on")
+    got, call, _state = outer(tmp_path, monkeypatch, "--in-tmux", "--no-switch", "--wait",
+                              "scout")
+    out, err = capsys.readouterr()
+    assert got == code, err
+    assert call.handoff["SESSIONTOOLS_UP"] == "up-" + call.token
+    assert "--wait" not in call.line
+    (chan, pane, env), = waited
+    assert (chan, pane) == ("up-" + call.token, "%9")
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
+    assert out.splitlines()[0].endswith("-- session id minted in the pane")
+    assert said in (out if stream == "out" else err)
+    assert said not in (err if stream == "out" else out)
 
 
 def test_bare_words_go_to_a_0600_file_never_the_pane_line(tmp_path, monkeypatch, capsys):
@@ -568,7 +684,7 @@ def test_dry_run_of_a_tmux_launch_shows_the_pane_line(tmp_path, monkeypatch, cap
 def test_a_tmux_dry_run_defaults_the_window_to_the_agent(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("TMUX", "/x,1,2")
     assert dry_run_main(tmp_path, monkeypatch, "--in-tmux", "scout") == EXIT_OK
-    assert "mode:     tmux window 'scout' in the current session\n" in capsys.readouterr().out
+    assert "mode:     tmux window 'scout' in session 'scout'\n" in capsys.readouterr().out
 
 
 def test_a_forced_switch_is_said_in_the_dry_run(tmp_path, monkeypatch, capsys):
@@ -587,25 +703,29 @@ def test_no_agent_in_tmux_names_the_window_after_the_vendor(tmp_path, monkeypatc
 def test_the_tmux_dry_run_touches_no_tmux(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(placement, "run_tmux", no_tmux)
     monkeypatch.setattr(placement._tmux, "run", no_tmux)
+    monkeypatch.setattr(realm, "server_tag", lambda *_a, **_k: None)   # its one read
+    monkeypatch.setattr(start, "window_names", lambda *_a, **_k: [])
     assert dry_run_main(tmp_path, monkeypatch, "--tmux-target", "eng", "scout") == EXIT_OK
 
 
 def test_in_tmux_outside_tmux_dry_run_says_the_session_it_would_create(
         tmp_path, monkeypatch, capsys):
-    """No target and no tmux: the dry run names the default session the
-    live launch would create (or reuse), and touches no tmux."""
+    """No target and no tmux: the dry run names the seat's own session, which
+    the live launch would create (or reuse), and touches no tmux."""
     monkeypatch.setattr(placement, "run_tmux", no_tmux)
     monkeypatch.setattr(placement._tmux, "run", no_tmux)
+    monkeypatch.setattr(realm, "server_tag", lambda *_a, **_k: None)   # its one read
+    monkeypatch.setattr(start, "window_names", lambda *_a, **_k: [])
     assert dry_run_main(tmp_path, monkeypatch, "--in-tmux", "scout") == EXIT_OK
     captured = capsys.readouterr()
-    assert "mode:     tmux window 'scout' in session 'agents'\n" in captured.out
+    assert "mode:     tmux window 'scout' in session 'scout'\n" in captured.out
     assert "nowhere" not in captured.err
 
 
-def test_in_tmux_with_only_a_window_outside_tmux_uses_the_default_session(
+def test_in_tmux_with_only_a_window_uses_the_seats_session(
         tmp_path, monkeypatch, capsys):
     assert dry_run_main(tmp_path, monkeypatch, "--tmux-target", ":win", "scout") == EXIT_OK
-    assert "mode:     tmux window 'win' in session 'agents'\n" in capsys.readouterr().out
+    assert "mode:     tmux window 'win' in session 'scout'\n" in capsys.readouterr().out
 
 
 def test_contradictory_switch_flags_are_refused_outside_tmux(tmp_path, monkeypatch, capsys):
@@ -627,6 +747,9 @@ def test_golden_dry_run_tmux(tmp_path):
     root = make_agents_root(tmp_path, front_matter=GOLDEN_FRONT_MATTER)
     for sub in ("bin", "home", "work", "tmpdir"):
         (tmp_path / sub).mkdir()
+    write_message_stub(tmp_path / "bin")
+    # The `realm:` line names the realm: a fixed one, not this login name.
+    settings_support.write_session_settings(tmp_path / "home", {"tmux": {"realm": "gold"}})
     env = clean_env(AGENTS_DIR=root, HOME=str(tmp_path / "home"),
                     TMPDIR=str(tmp_path / "tmpdir"), TZ="UTC", PWD=str(tmp_path / "work"),
                     PATH=f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
@@ -677,8 +800,15 @@ printf '%%s' "$PPID"   > "%(dir)s/ppid"
 printf '%%s' "$PATH"   > "%(dir)s/path"
 printf '%%s' "${CLAUDE_SESSION_AGENT_SOCK:-}" > "%(dir)s/agent-sock"
 printf '%%s' "${CA209_HYGIENE:-<unset>}"      > "%(dir)s/declared-var"
+printf '%%s' "${SESSIONTOOLS_UP:-<unset>}"    > "%(dir)s/up-env"
 : > "%(dir)s/done"
 """ + HOLD_LINE
+
+#: The pane stub that also runs the plugin's SessionStart `up` verb, as
+#: Claude Code would once its session starts: from inside the pane.
+UP_HOOK = Path(__file__).resolve().parent.parent / "hooks" / "session-info"
+UP_STUB = PANE_STUB.replace(': > "%(dir)s/done"',
+                            '"' + str(UP_HOOK) + '" up < /dev/null\n: > "%(dir)s/done"')
 
 
 def private_env(extra: dict | None = None, tmux: str | None = None) -> dict:
@@ -690,7 +820,7 @@ def private_env(extra: dict | None = None, tmux: str | None = None) -> dict:
     if extra:
         env.update(extra)
     sockets = env.get("TMUX_TMPDIR", "")
-    if not sockets.startswith("/tmp/st-tmux-") or env.get("TMUX") or env.get("TMUX_PANE"):
+    if not os.path.basename(sockets).startswith("st-tmux-") or env.get("TMUX") or env.get("TMUX_PANE"):
         pytest.fail("not walled off from the live tmux server: refusing to start anything")
     if tmux is not None:
         if not os.path.realpath(tmux.split(",")[0]).startswith(
@@ -819,6 +949,7 @@ def no_session_dirs(tmp_path) -> bool:
     return not sessions.exists() or list(sessions.iterdir()) == []
 
 
+@pytest.mark.needs_host
 def test_tmux_placement_lands_and_the_pane_sees_no_venv(tmp_path):
     result, record, _work = tmux_launch_e2e(tmp_path, "--tmux-target", "eng", "scout")
     assert result.returncode == 0, result.stderr
@@ -838,6 +969,32 @@ def test_tmux_placement_lands_and_the_pane_sees_no_venv(tmp_path):
     assert not list((tmp_path / "tmpdir").glob("session-start-pane-*"))
 
 
+@pytest.mark.needs_host
+def test_wait_returns_when_the_hook_in_the_pane_signals_its_channel(tmp_path):
+    """`--wait` end to end: the launcher hands the pane SESSIONTOOLS_UP=
+    up-TOKEN, the vendor sees it, the SessionStart `up` verb run inside the
+    pane signals that channel on the pane's own server, and the launcher,
+    waiting on it, exits 0 with one line saying the seat is up."""
+    result, record, _work = tmux_launch_e2e(tmp_path, "--tmux-target", "eng", "--wait",
+                                            "scout", stub_body=UP_STUB)
+    assert result.returncode == 0, result.stderr
+    assert pane_ran(record, window_id_of(result.stdout)), result.stdout
+    up = (record / "up-env").read_text()
+    assert re.fullmatch(r"up-[0-9a-f]{16}", up), up
+    assert re.search(r"^scout \(pane %\d+, window scout\) is up: its session started\.$",
+                     result.stdout, re.MULTILINE), result.stdout
+
+
+@pytest.mark.needs_host
+def test_without_wait_the_pane_gets_no_up_channel(tmp_path):
+    result, record, _work = tmux_launch_e2e(tmp_path, "--tmux-target", "eng", "scout",
+                                            stub_body=UP_STUB)
+    assert result.returncode == 0, result.stderr
+    assert pane_ran(record, window_id_of(result.stdout)), result.stdout
+    assert (record / "up-env").read_text() == "<unset>"
+
+
+@pytest.mark.needs_host
 def test_a_space_in_the_agents_dir_still_lands_the_pane(tmp_path):
     """tmux hands the pane's line to `sh -c`: a space in a path the pane
     reaches (AGENTS_DIR, the shim's dir) must not split it."""
@@ -851,6 +1008,7 @@ def test_a_space_in_the_agents_dir_still_lands_the_pane(tmp_path):
 
 
 @needs_tmux
+@pytest.mark.needs_host
 def test_a_declared_variable_lives_in_the_pane_and_nowhere_else(tmp_path):
     """The live half of tmux hygiene. One variable, three places: PRESENT in
     the pane's own process, ABSENT from the tmux SERVER environment (global
@@ -876,6 +1034,7 @@ def test_a_declared_variable_lives_in_the_pane_and_nowhere_else(tmp_path):
 
 
 @needs_tmux
+@pytest.mark.needs_host
 def test_tm1658_target_never_prefix_matches_an_existing_session(tmp_path):
     """Target `alpha` while `alpha-beta` exists creates/uses exactly
     `alpha`: unanchored matching would land in `alpha-beta` (TM-1658)."""
@@ -891,6 +1050,7 @@ def test_tm1658_target_never_prefix_matches_an_existing_session(tmp_path):
 
 
 @needs_tmux
+@pytest.mark.needs_host
 def test_an_existing_session_is_reused_not_created(tmp_path):
     assert tmux_in("new-session", "-d", "-s", "eng").returncode == 0
     result, _record, _work = tmux_launch_e2e(tmp_path, "--tmux-target", "eng:named", "scout")
@@ -901,6 +1061,7 @@ def test_an_existing_session_is_reused_not_created(tmp_path):
 
 
 @needs_tmux
+@pytest.mark.needs_host
 def test_window_is_named_and_automatic_rename_is_off(tmp_path):
     result, _record, _work = tmux_launch_e2e(tmp_path, "--tmux-target", "eng", "scout")
     assert result.returncode == 0, result.stderr
@@ -925,6 +1086,7 @@ printf '\\033]2;VENDOR-TITLE\\007'
 
 
 @needs_tmux
+@pytest.mark.needs_host
 def test_sesh1114_the_window_is_exactly_the_agent_name_after_the_vendor_runs(tmp_path):
     """`session start --tmux-target bob bob`: the session and the agent share
     a name (the card's case), and the window is `bob` - not a prefix, not
@@ -950,9 +1112,11 @@ def test_sesh1114_the_window_is_exactly_the_agent_name_after_the_vendor_runs(tmp
 
 
 @needs_tmux
-def test_in_tmux_places_into_the_callers_current_session(tmp_path):
-    """No target: the window opens in the session the caller is in - here a
-    private one, reached through a TMUX value naming its socket."""
+@pytest.mark.needs_host
+def test_in_tmux_inside_tmux_places_into_the_seats_own_session(tmp_path):
+    """No target: the window opens in the seat's session, not the one the
+    caller is in - here a private one, reached through a TMUX value naming
+    its socket."""
     # The pane's `session start` runs under the SERVER's environment, so the
     # server is born the way the caller's own would be: with `session` and
     # the agents dir in it.
@@ -966,12 +1130,13 @@ def test_in_tmux_places_into_the_callers_current_session(tmp_path):
     result, record, _work = tmux_launch_e2e(
         tmp_path, "--in-tmux", "scout", tmux=f"{socket},{pid},{session_id.lstrip('$')}")
     assert result.returncode == 0, result.stderr
-    assert "of the current session" in result.stdout
-    names = tmux_in("list-windows", "-t", "=home", "-F", "#{window_name}").stdout.splitlines()
+    assert "of session 'scout' (created)" in result.stdout
+    names = tmux_in("list-windows", "-t", "=scout", "-F", "#{window_name}").stdout.splitlines()
     assert "scout" in names
     assert pane_ran(record, window_id_of(result.stdout)), result.stdout
 
 
+@pytest.mark.needs_host
 def test_keyed_in_pane_reaper_watches_the_panes_own_pid(tmp_path):
     """The CA-152 wiring, measured in the pane (design (vii)): the pane runs
     `session start --keyed` in place, which mints, then execs the vendor in
@@ -996,6 +1161,7 @@ def test_keyed_in_pane_reaper_watches_the_panes_own_pid(tmp_path):
 
 
 @needs_tmux
+@pytest.mark.needs_host
 def test_inherited_agent_pid_is_never_the_traps_target(tmp_path):
     """The friendly-fire regression, with a canary. A KEYED LAUNCHER's own
     CLAUDE_SESSION_AGENT_PID rides into the pane through the tmux server
@@ -1030,6 +1196,7 @@ assert IDENTITY_STUB != PANE_STUB
 
 
 @needs_tmux
+@pytest.mark.needs_host
 def test_a_start_inside_a_seat_hands_nobody_the_parents_session_id(tmp_path):
     """ST-113, end to end, as repro-001 S4 measured it: the caller holds the
     PARENT's identity and this launch BIRTHS the (private) server. The
@@ -1064,6 +1231,7 @@ assert SIGNING_PANE_STUB != PANE_STUB
 
 
 @needs_tmux
+@pytest.mark.needs_host
 def test_an_unkeyed_start_inside_a_keyed_seat_hands_no_pane_the_parents_signing_config(
         tmp_path):
     """ST-118, end to end, as repro-001 S2 measured it: the caller holds a
@@ -1093,9 +1261,10 @@ def test_contradictory_switch_flags_are_refused_before_anything_is_minted(tmp_pa
 
 
 @needs_tmux
-def test_in_tmux_outside_tmux_creates_the_named_default_session(tmp_path):
+@pytest.mark.needs_host
+def test_in_tmux_outside_tmux_creates_the_seats_session(tmp_path):
     """A plain terminal, no server, no target: `--in-tmux` creates session
-    `agents` (detached), places the agent there with its window current,
+    `scout` (detached) with the agent's window alone in it,
     and the receipt says so and how to attach. A second launch reuses it."""
     assert tmux_in("list-sessions").returncode != 0, "the private server already runs"
     # launched from inside a seat that holds a credential: the server this
@@ -1105,14 +1274,14 @@ def test_in_tmux_outside_tmux_creates_the_named_default_session(tmp_path):
                                             extra_env=inherited)
     assert result.returncode == 0, result.stderr
     assert "placed scout in tmux window 'scout'" in result.stdout
-    assert "of session 'agents' (created)" in result.stdout
-    assert result.stdout.rstrip().endswith("; attach: tmux attach -t agents")
+    assert "of session 'scout' (created)" in result.stdout
+    assert result.stdout.rstrip().endswith("; attach: tmux attach -t '=scout:'")
     assert pane_ran(record, window_id_of(result.stdout)), result.stdout
     window_id = window_id_of(result.stdout)
     sessions = tmux_in("list-sessions", "-F", "#{session_name}").stdout.split()
-    assert sessions == ["agents"]
-    active = tmux_in("display-message", "-p", "-t", "=agents:", "#{window_id}").stdout.strip()
-    assert active == window_id, "an attach would land on window 0, not the agent"
+    assert sessions == ["scout"]
+    active = tmux_in("display-message", "-p", "-t", "=scout:", "#{window_id}").stdout.strip()
+    assert active == window_id, "an attach would not land on the agent"
     server = tmux_in("show-environment", "-g").stdout
     for name in inherited:
         assert name not in server, f"the server was born holding {name}"
@@ -1123,10 +1292,10 @@ def test_in_tmux_outside_tmux_creates_the_named_default_session(tmp_path):
     again, _record, _work = tmux_launch_e2e(second, "--in-tmux", "--allow-second-holder",
                                             "scout")
     assert again.returncode == 0, again.stderr
-    assert "of session 'agents' -- session" in again.stdout     # reused, not created
-    names = tmux_in("list-windows", "-t", "=agents", "-F", "#{window_name}").stdout.split()
-    assert names.count("scout") == 2
-    assert tmux_in("list-sessions", "-F", "#{session_name}").stdout.split() == ["agents"]
+    assert "of session 'scout' -- session" in again.stdout     # reused, not created
+    names = tmux_in("list-windows", "-t", "=scout", "-F", "#{window_name}").stdout.split()
+    assert names == ["scout", "work"]       # a second holder: its work directory's name
+    assert tmux_in("list-sessions", "-F", "#{session_name}").stdout.split() == ["scout"]
 
 
 @needs_tmux
@@ -1231,12 +1400,26 @@ def captured(window_id: str) -> str:
     return tmux_in("capture-pane", "-p", "-J", "-S", "-", "-t", window_id).stdout
 
 
+def without_a_host_session(path: str) -> str:
+    """PATH less every directory that holds a `session`, but the launcher's
+    own venv bin. `e2e_path` names uv's directory, and `uv tool install`
+    puts an installed sessiontools beside uv there, so the pane found the
+    host's `session` and ran it: (iv) went red plain on such a host and
+    green in a fence that hides home. The venv bin stays on purpose: that
+    the launcher takes it off the pane's PATH (`host_environ`) is what (iv)
+    checks."""
+    venv_bin = os.path.join(sys.prefix, "bin")
+    return os.pathsep.join(entry for entry in path.split(os.pathsep)
+                           if entry == venv_bin or shutil.which("session", path=entry) is None)
+
+
 def dead_with(window_id: str, status: int) -> bool:
     return wait_for(lambda: pane_fact(window_id, "#{pane_dead} #{pane_dead_status}")
                     == f"1 {status}")
 
 
 @needs_tmux
+@pytest.mark.needs_host
 def test_i_the_pane_start_command_is_the_entered_line_less_placement(tmp_path):
     """(i): `#{pane_start_command}` is tmux's rendering of the pane line
     (`"` + line + `"`: it has a space and no `$`, `"` or `\\`), with no
@@ -1253,6 +1436,7 @@ def test_i_the_pane_start_command_is_the_entered_line_less_placement(tmp_path):
 
 
 @needs_tmux
+@pytest.mark.needs_host
 def test_ii_no_first_message_word_in_the_pane_line_or_the_panes_argv(tmp_path):
     """(ii), ruling 7: entered words reach the vendor by a 0600 file; no
     word is in `#{pane_start_command}` or the pane process's argv (read with
@@ -1300,6 +1484,7 @@ def test_ii_no_first_message_word_in_the_pane_line_or_the_panes_argv(tmp_path):
 
 
 @needs_tmux
+@pytest.mark.needs_host
 def test_iii_a_refused_pane_stays_dead_with_its_reason(tmp_path):
     """(iii), ruling 3: the race the outer launcher accepts. Its read says
     free (here: it reads another state dir), the pane's own launch finds
@@ -1327,10 +1512,12 @@ def test_iv_a_pane_whose_path_has_no_session_fails_loudly(tmp_path):
     3.8: a new pane's PATH is the CREATING client's (the launcher's, less
     its venv: `host_environ`), not the server's global one, so this is a
     launcher whose PATH has no `session` (a venv-only install). The window
-    stays, status 127, `command not found` readable."""
+    stays, status 127, `command not found` readable. No directory on
+    that PATH holds a host-installed `session` (`without_a_host_session`)."""
     require_remain_on_exit_failed()
+    pane_path = without_a_host_session(e2e_path(tmp_path / "bin"))
     result, record, _work = tmux_launch_e2e(tmp_path, "--tmux-target", "bare", "scout",
-                                            shim=False)
+                                            shim=False, extra_env={"PATH": pane_path})
     assert result.returncode == 0, result.stderr
     window_id = window_id_of(result.stdout)
     assert dead_with(window_id, 127)
@@ -1399,11 +1586,13 @@ class FakeShowEnvironment:
 
     def __init__(self, monkeypatch, global_env: str | None, session_env: str | None = None):
         self.calls: list[list[str]] = []
+        self.sockets: list[str | None] = []
         self.global_env, self.session_env = global_env, session_env
         monkeypatch.setattr(placement._tmux, "run", self.run)
 
-    def run(self, arguments, env=None, timeout=None):
+    def run(self, arguments, socket=None, env=None, timeout=None):
         self.calls.append(list(arguments))
+        self.sockets.append(socket)
         assert arguments[0] == "show-environment" and timeout
         text = self.global_env if arguments[1:] == ["-g"] else self.session_env
         if text is None:
@@ -1467,6 +1656,14 @@ def test_the_callers_current_session_is_read_with_no_target(monkeypatch):
     assert ["show-environment"] in fake.calls
 
 
+def test_environment_warnings_ask_the_socket(monkeypatch):
+    fake = FakeShowEnvironment(monkeypatch, SERVER, session_env="")
+    placement.environment_warnings("eng", {"AGENTS_DIR": "/mine"}, socket="/s/kin")
+    placement.global_environment({}, socket="/s/kin")
+    assert [call[1:] for call in fake.calls] == [["-g"], ["-t", "=eng"], ["-g"]]
+    assert fake.sockets == ["/s/kin"] * 3
+
+
 def test_no_server_or_no_tmux_gives_none(monkeypatch):
     """A server this placement births is born from the caller's environment."""
     FakeShowEnvironment(monkeypatch, None)
@@ -1477,13 +1674,14 @@ def test_no_server_or_no_tmux_gives_none(monkeypatch):
     monkeypatch.setattr(placement._tmux, "run", absent)
     assert placement.environment_warnings("eng", {"AGENTS_DIR": "/mine"}) == []
 
-    def hangs(arguments, env=None, timeout=None):
+    def hangs(arguments, socket=None, env=None, timeout=None):
         raise subprocess.TimeoutExpired(arguments, timeout)
     monkeypatch.setattr(placement._tmux, "run", hangs)
     assert placement.environment_warnings("eng", {"AGENTS_DIR": "/mine"}) == []
 
 
 @needs_tmux
+@pytest.mark.needs_host
 def test_a_placement_whose_agents_dir_differs_from_tmux_warns_once_and_proceeds(tmp_path):
     """End to end on the private server: the first launch births it (its
     environment is the server's), the second sets its own AGENTS_DIR. One

@@ -32,7 +32,8 @@ import pytest
 
 from sessiontools import turn
 
-pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
+pytestmark = [pytest.mark.needs_host,
+              pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")]
 
 WATCH_SECONDS = 20.0
 CONTROL_SECONDS = 5.0           # status-interval 1: about one job a second

@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -125,6 +126,73 @@ def test_the_title_verb_says_nothing_of_the_context():
     out = session_info.title_output(payload(), BOTH_ON)
     assert out is not None and set(out["hookSpecificOutput"]) == {"hookEventName",
                                                                   "sessionTitle"}
+
+
+SEAT_SID = "c8527a32-0b0a-4908-8706-050403020100"
+IN_TMUX = {**TITLE_ON, "TMUX": "/nonexistent/tmux,1,0", "TMUX_PANE": "%4"}
+
+
+@pytest.fixture
+def fake_tmux(tmp_path, monkeypatch):
+    """`sessiontools.tmux.run` faked, in a HOME and TMPDIR of the test's own.
+    Set `stdout`, `returncode` or `error`; `calls` holds what it was asked."""
+    from sessiontools import tmux
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    fake = SimpleNamespace(stdout="pat@hub.x\n", returncode=0, error=None, calls=[])
+
+    def run(arguments, socket=None, env=None, timeout=None):
+        fake.calls.append((arguments, socket, env, timeout))
+        if fake.error:
+            raise fake.error
+        return subprocess.CompletedProcess(arguments, fake.returncode, fake.stdout, "")
+
+    monkeypatch.setattr(tmux, "run", run)
+    return fake
+
+
+def title_of(env: dict, **extra) -> str:
+    out = session_info.title_output(payload(session_id=SEAT_SID, **extra), env)
+    assert out is not None
+    return out["hookSpecificOutput"]["sessionTitle"]
+
+
+def test_title_text():
+    assert session_info.title_text(SEAT_SID, "pat@hub.x") == "pat c8527a32"
+    assert session_info.title_text(SEAT_SID, "") == "c8527a32"
+    assert session_info.title_text(SEAT_SID, "@h") == "c8527a32"
+
+
+def test_title_text_no_claim():
+    sid = "ae51b043-6703-9be2-fbfa-6d7ae2a3ccf5"
+    assert session_info.title_text(sid, f"{sid}@hub.x") == "ae51b043"
+    assert session_info.title_text(sid, "ae51b043@hub.x") == "ae51b043"
+    assert session_info.title_text(sid, "pat@hub.x") == "pat ae51b043"
+
+
+def test_title_reads_the_pane_address(fake_tmux):
+    assert title_of(IN_TMUX) == "pat c8527a32"
+    assert fake_tmux.calls == [(["display-message", "-p", "-t", "%4", "#{@address}"],
+                                None, IN_TMUX, 2)]
+
+
+@pytest.mark.parametrize("missing", ["TMUX", "TMUX_PANE"])
+def test_title_without_tmux_or_address(fake_tmux, missing):
+    assert title_of({k: v for k, v in IN_TMUX.items() if k != missing}) == "c8527a32"
+    assert fake_tmux.calls == []
+    fake_tmux.stdout = "\n"
+    assert title_of(IN_TMUX) == "c8527a32"
+    fake_tmux.stdout, fake_tmux.returncode = "pat@hub.x\n", 1
+    assert title_of(IN_TMUX) == "c8527a32"
+    fake_tmux.returncode = 0
+    for error in (OSError("no tmux"), subprocess.TimeoutExpired("tmux", 2)):
+        fake_tmux.error = error
+        assert title_of(IN_TMUX) == "c8527a32"
+
+
+def test_title_never_overwrites(fake_tmux):
+    body = payload(session_id=SEAT_SID, session_title="my session")
+    assert session_info.title_output(body, IN_TMUX) is None
 
 
 # 2. The context verb ----------------------------------------------------------
@@ -413,7 +481,9 @@ def test_hooks_json_registers_both_verbs_under_session_start():
         want = f'"${{CLAUDE_PLUGIN_ROOT}}/hooks/session-info" {verb}'
         assert commands.count(want) == 1, commands
     assert all(h["type"] == "command" and h["timeout"] == 5 for h in hooks)
-    assert all("matcher" not in entry for entry in entries)   # every source
+    # Every source, but `up`: startup and resume only (tests/test_upwatch.py).
+    assert all("matcher" not in entry for entry in entries
+               if not entry["hooks"][0]["command"].endswith(" up"))
 
 
 def test_hooks_json_says_what_they_do_and_how_to_switch_them_on():
@@ -603,3 +673,96 @@ def test_identity_is_registered_and_described():
     description = spec["description"]
     assert session_info.IDENTITY_ENV in description and "identity.md" in description
     assert session_info.IDENTITY_ENV in SHIM.read_text()
+
+
+# 9. The clear verb: SessionEnd drops the pane's @address and @parent ----------
+
+def run_clear(tmp_path: Path, body: str | dict, env: dict, *,
+              pane_pid: str = str(os.getpid())) -> list[str]:
+    """The shim with a recording `tmux` first on PATH: its calls, one a line.
+    The stub answers display-message with `pane_pid`, by default this process,
+    the shim's parent."""
+    bindir = tmp_path / "tmuxbin"
+    bindir.mkdir(exist_ok=True)
+    calls = tmp_path / "tmux-calls"
+    stub = bindir / "tmux"
+    stub.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\n'
+                    f'[ "$1" != display-message ] || echo "{pane_pid}"\n')
+    stub.chmod(0o755)
+    assert_silent(run_shim("clear", body, {"HOME": str(tmp_path), "TMPDIR": str(tmp_path), **env},
+                            bindir))
+    return calls.read_text().splitlines() if calls.exists() else []
+
+
+CLEAR_IN_TMUX = {"TMUX": "/t/sock,1,0", "TMUX_PANE": "%7"}
+ASKS_PANE_PID = "display-message -p -t %7 #{pane_pid}"
+
+
+@pytest.mark.needs_host
+def test_clear_unsets_address(tmp_path):
+    body = {"session_id": SID, "hook_event_name": "SessionEnd", "reason": "prompt_input_exit"}
+    assert run_clear(tmp_path, body, CLEAR_IN_TMUX) == [
+        ASKS_PANE_PID,
+        ("set-option -p -u -t %7 @address ; set-option -p -u -t %7 @parent ; "
+         "set-option -p -u -t %7 @ask ; set-option -p -u -t %7 @ask_title")]
+
+
+@pytest.mark.parametrize("body", ['{"reason": "clear"}', '{"reason":"clear"}',
+                                  '{\n  "reason": "clear"\n}\n'],
+                         ids=["spaced", "compact", "lines"])
+def test_clear_skips_a_slash_clear(tmp_path, body):
+    assert run_clear(tmp_path, body, CLEAR_IN_TMUX) == []
+
+
+@pytest.mark.parametrize("env", [{"TMUX_PANE": "%7"}, {"TMUX": "/t/sock,1,0"}, {}],
+                         ids=["no-TMUX", "no-pane", "neither"])
+def test_clear_outside_tmux(tmp_path, env):
+    assert run_clear(tmp_path, {"reason": "other"}, env) == []
+
+
+def test_clear_skips_a_pane_another_process_holds(tmp_path):
+    heir = subprocess.Popen(["/bin/sleep", "30"])
+    try:
+        assert run_clear(tmp_path, {"reason": "other"}, CLEAR_IN_TMUX,
+                         pane_pid=str(heir.pid)) == [ASKS_PANE_PID]
+    finally:
+        heir.kill()
+        heir.wait()
+
+
+def test_clear_never_matches_pid_1(tmp_path):
+    # A stub `ps` puts pid 1 one step up, however deep this process really is.
+    ps = tmp_path / "tmuxbin" / "ps"
+    ps.parent.mkdir()
+    ps.write_text('#!/bin/sh\necho "    1"\n')
+    ps.chmod(0o755)
+    assert run_clear(tmp_path, {"reason": "other"}, CLEAR_IN_TMUX,
+                     pane_pid="1") == [ASKS_PANE_PID]
+
+
+@pytest.mark.parametrize("pane_pid", ["", "abc", "12x"], ids=["empty", "word", "tail"])
+def test_clear_skips_a_bad_pane_pid(tmp_path, pane_pid):
+    assert run_clear(tmp_path, {"reason": "other"}, CLEAR_IN_TMUX,
+                     pane_pid=pane_pid) == [ASKS_PANE_PID]
+
+
+def test_hooks_json_registers_clear_under_session_end():
+    spec = json.loads(HOOKS.read_text())
+    hooks = [h for entry in spec["hooks"]["SessionEnd"] for h in entry["hooks"]]
+    assert {"type": "command", "command": '"${CLAUDE_PLUGIN_ROOT}/hooks/session-info" clear',
+            "timeout": 5} in hooks
+    assert "SessionEnd (verb clear)" in spec["description"]
+
+
+def test_hooks_json_registers_end_after_clear():
+    spec = json.loads(HOOKS.read_text())
+    commands = [h["command"] for entry in spec["hooks"]["SessionEnd"] for h in entry["hooks"]]
+    clear = commands.index('"${CLAUDE_PLUGIN_ROOT}/hooks/session-info" clear')
+    end = commands.index('"${CLAUDE_PLUGIN_ROOT}/hooks/session-info" end')
+    assert clear < end
+    hooks = [h for entry in spec["hooks"]["SessionEnd"] for h in entry["hooks"]]
+    assert hooks[end]["timeout"] == 5
+    description = spec["description"]
+    assert "SessionEnd (verb end)" in description
+    assert description.index("SessionEnd (verb clear)") < description.index("SessionEnd (verb end)")
+    assert "sessiontools.end" in description

@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "session-card/1",
+  "title": "session card: one Claude Code session's hard numbers",
+  "$comment": "A standard JSON format with a schema, the hard numbers of a session, to compare runs by program. Every number is EXACT, read from the transcript's own lines and usage blocks, except the fields under price_usd_est, which are estimates: tokens times price_basis. A tool never writes a fitted number outside price_usd_est. No null anywhere: an absent value is omitted (as an atom, a header value cannot be empty).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "card",
+    "session",
+    "model",
+    "time",
+    "turns",
+    "tokens",
+    "context",
+    "price_usd_est",
+    "price_basis"
+  ],
+  "properties": {
+    "card": {
+      "const": "session-card/1",
+      "description": "The format and its version."
+    },
+    "session": {
+      "type": "string",
+      "description": "The full session id (the transcript's file name)."
+    },
+    "transcript": {
+      "type": "string",
+      "description": "The transcript's path, ~ for home."
+    },
+    "model": {
+      "type": "string",
+      "description": "The model of the last response, e.g. claude-sonnet-5-5."
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "description": "Responses per model, when a session used more than one."
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "since": {
+          "type": "string",
+          "description": "ISO UTC; omitted when open."
+        },
+        "until": {
+          "type": "string",
+          "description": "ISO UTC; omitted when open."
+        }
+      },
+      "description": "The part of the transcript counted; absent means all of it."
+    },
+    "time": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "first_line": {
+          "type": "string",
+          "description": "ISO UTC of the first stamped line."
+        },
+        "first_prompt": {
+          "type": "string",
+          "description": "ISO UTC of the first real user prompt (text, not a tool result, not meta); omitted when there is none."
+        },
+        "last_response": {
+          "type": "string",
+          "description": "ISO UTC of the last response."
+        },
+        "work_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "first_prompt to last_response: the workers skill's work time."
+        },
+        "wall_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "first_line to last_response."
+        },
+        "idle_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "In the window, the sum of each gap from a response to the next prompt with no tool result between: time the seat sat stopped between turns, until a prompt or a wake (a task notification reads as a prompt). A run with one prompt reads 0."
+        }
+      }
+    },
+    "turns": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "prompts": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Real user prompts: text from the user or a harness message, not tool results, not meta lines."
+        },
+        "responses": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Model responses: API calls, one per distinct message id."
+        },
+        "tool_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tool_errors": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tool results marked is_error."
+        },
+        "refusals": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Tool results that say a permission or the sandbox refused (Operation not permitted, Permission to use ... denied)."
+        }
+      }
+    },
+    "tokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "input",
+        "cache_write_5m",
+        "cache_write_1h",
+        "cache_read",
+        "output",
+        "processed"
+      ],
+      "properties": {
+        "input": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Uncached input, summed over responses."
+        },
+        "cache_write_5m": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_write_1h": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cache_read": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "processed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "input + both writes + cache_read: every prompt token the model read."
+        }
+      }
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Prompt tokens of the first response: what the session carried before any work."
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "peak": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "price_usd_est": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total"
+      ],
+      "description": "ESTIMATES: tokens times price_basis.",
+      "properties": {
+        "input": {
+          "type": "number"
+        },
+        "cache_write": {
+          "type": "number"
+        },
+        "cache_read": {
+          "type": "number"
+        },
+        "output": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        },
+        "by_model": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "Each model's total, priced at its own rates; only when more than one model answered."
+        }
+      }
+    },
+    "price_basis": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The prices the estimate used, so two cards priced differently can be re-priced alike. Its flat rates are the row of the model that cost most; by_model has each row when more than one model answered.",
+      "properties": {
+        "per": {
+          "const": 1000000,
+          "type": "integer"
+        },
+        "input": {
+          "type": "number"
+        },
+        "cache_write_5m": {
+          "type": "number"
+        },
+        "cache_write_1h": {
+          "type": "number"
+        },
+        "cache_read": {
+          "type": "number"
+        },
+        "output": {
+          "type": "number"
+        },
+        "by_model": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "input": {"type": "number"},
+              "cache_write_5m": {"type": "number"},
+              "cache_write_1h": {"type": "number"},
+              "cache_read": {"type": "number"},
+              "output": {"type": "number"}
+            }
+          },
+          "description": "Each model's price row; only when more than one model answered."
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]*(?!\\n)$",
+          "description": "Where the table came from, as a slug: as an atom, a mapping travels as k=v header pairs, so no space, comma or equals sign."
+        }
+      }
+    },
+    "failed": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional: the failed.py count. calls is exact; cost_usd_est an estimate.",
+      "properties": {
+        "calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cost_usd_est": {
+          "type": "number"
+        }
+      }
+    }
+  }
+}

@@ -44,6 +44,7 @@ eval "$(session completion bash)"
 - `session context --parts`: what filled it: boot, then growth by
   category.
 - `session ledger --short`: each file read and command run, by tokens.
+- `session card`: one session's tokens, turns and times, as JSON.
 - `session commands SEAT --since 7d --count`: the programs a seat's
   sessions ran in a week, by how often.
 - `session list --past SEAT`: every session recorded as SEAT on this

@@ -52,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--grep", metavar="RE",
                    help="only calls with a program whose 'program verb' matches\n"
                         "RE (--count, --json: only those programs).\n"
-                        "  session commands wimo --count --grep '^(pager|ears)'")
+                        "  session commands wren --count --grep '^(pager|ears)'")
     p.add_argument("--width", type=int, default=110, metavar="N",
                    help="default view: cut each line to N characters (110; 0: whole).")
     return p

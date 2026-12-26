@@ -27,10 +27,10 @@ prompt (F7).
 THE SINGLETON. A bare `session start` takes the seat when it is free, and
 only one live session on a host holds it. Its order, in `start.main`:
 
-1. the gates, before anything is locked or written (`gate`): macOS only
-   until sessionmail can read Linux start times, then `message box path
-   <word>` (exit 2 with no usage error = the box is missing). A failed
-   gate starts plain with its one line, and never writes the state dir;
+1. the gate, before anything is locked or written (`gate`): `message box
+   path <word>` (exit 2 with no usage error = the box is missing). A
+   failed gate starts plain with its one line, and never writes the state
+   dir;
 2. under the agent's lock (`holders.locked`), who holds it (`check`): a
    live claim first, then a live sidecar naming the word, each under the
    narrow own-pane rule (`holders.replacing`), from ONE process-table read;
@@ -57,7 +57,6 @@ from __future__ import annotations
 import json
 import socket
 import subprocess
-import sys
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime
@@ -184,7 +183,7 @@ def check_front_matter(agent: Agent, agent_file: AgentFile) -> None:
             "launcher's own settings layer), or start another agent by name")
 
 
-# ---------- the singleton: the gates, the check, the lines ----------------------
+# ---------- the singleton: the gate, the check, the lines -----------------------
 
 #: How long the box check may take: `message box path` answers in ~0.1 s.
 BOX_CHECK_TIMEOUT_S = 5.0
@@ -194,12 +193,6 @@ SEAT_LOCK_WAIT_S = holders.LOCK_WAIT_S
 
 #: What a session that does not hold the seat loses: phone's own wording.
 WILL_NOT_HEAR = "so this session will NOT hear Delta messages or calls"
-#: Why the seat is macOS-only for now, in the LINUX lines.
-NO_LINUX_YET = "sessionmail cannot yet read Linux start times"
-
-#: The platform the seat can hear on, until sessionmail can read Linux
-#: start times.
-HEARING_PLATFORM = "darwin"
 
 #: A claim's `via`: how the launch that wrote it came to hold the seat. It
 #: is for the reader only; nothing decides on it but the no-id wording.
@@ -211,14 +204,9 @@ VIA_TMUX = "tmux placement"
 VIA_DOOR = "front door"
 
 
-def current_platform() -> str:
-    """`sys.platform`, read at call time (a test patches this)."""
-    return sys.platform
-
-
 class Gate(NamedTuple):
-    """The gates' answer: `ok`, else which one failed (`LINUX`, `NO_BOX`
-    or `UNBOXED`) and, for `UNBOXED`, why the box could not be checked."""
+    """The gate's answer: `ok`, else how it failed (`NO_BOX` or `UNBOXED`)
+    and, for `UNBOXED`, why the box could not be checked."""
 
     ok: bool
     failed: str = ""
@@ -232,8 +220,8 @@ def _usage_error(stderr: str) -> bool:
     return any(line.startswith(("Usage:", "Error:")) for line in stderr.splitlines())
 
 
-def box_gate(seat: str, environ: Mapping[str, str] | None = None,
-             run: Callable = subprocess.run) -> Gate:
+def gate(seat: str, environ: Mapping[str, str] | None = None,
+         run: Callable = subprocess.run) -> Gate:
     """`message box path SEAT`, read-only, under `host_environ` with a
     BOX_CHECK_TIMEOUT_S bound. Exit 0: the box is there. Exit 2 with no
     usage error: `NO_BOX`. Anything else - not on PATH, a timeout, a usage
@@ -259,16 +247,6 @@ def box_gate(seat: str, environ: Mapping[str, str] | None = None,
         detail = said[0].removeprefix("Error:").strip() if said else "a usage error"
         return Gate(False, "UNBOXED", f"`message box path` refused the call: {detail}")
     return Gate(False, "UNBOXED", f"`message box path` exited {result.returncode}")
-
-
-def gate(seat: str, environ: Mapping[str, str] | None = None,
-         platform: str | None = None, run: Callable = subprocess.run) -> Gate:
-    """The gates in order: the platform, then the box. The first that fails
-    decides; nothing after it runs."""
-    platform = current_platform() if platform is None else platform
-    if platform != HEARING_PLATFORM:
-        return Gate(False, "LINUX")
-    return box_gate(seat, environ, run=run)
 
 
 class Holder(NamedTuple):
@@ -393,10 +371,7 @@ def unsure_line(seat: str, why: str) -> str:
 
 
 def gate_line(seat: str, failed: Gate) -> str:
-    """The bare line for a failed gate: `LINUX`, `NO_BOX` or `UNBOXED`."""
-    if failed.failed == "LINUX":
-        return (f"starting plain: the default seat {seat} is macOS-only for now: "
-                f"{NO_LINUX_YET}, {WILL_NOT_HEAR}")
+    """The bare line for a failed gate: `NO_BOX` or `UNBOXED`."""
     if failed.failed == "NO_BOX":
         return (f"starting plain: box {seat} is missing, {WILL_NOT_HEAR}; "
                 f"repair: message setup --box {seat}")
@@ -434,9 +409,6 @@ def named_gate_line(seat: str, failed: Gate, holds: bool) -> str:
                 "may not hear Delta messages or calls")
     head = (f"this session is {seat} and holds the default seat, but cannot hear yet"
             if holds else f"this session is {seat}")
-    if failed.failed == "LINUX":
-        return (f"{head}: the default seat {seat} is macOS-only for now: "
-                f"{NO_LINUX_YET}, {WILL_NOT_HEAR}")
     return f"{head}: box {seat} is missing, {WILL_NOT_HEAR}; repair: message setup --box {seat}"
 
 

@@ -11,7 +11,8 @@ directory writes, beside its other files:
         command                       0600  the vendor argv, the `session start`
                                             command line, the working directory,
                                             then the line as ENTERED and the
-                                            directory it was entered from
+                                            directory it was entered from, and
+                                            the inherit file's path, if any
         startup-files                 0600  TAG<TAB>PATH, one per line
 
 A launch REFUSED because a required context generator failed (ST-307)
@@ -57,6 +58,11 @@ both, so the vendor never inherits them. The `env` file never lists them
 either: it is the env the vendor gets. The record's content is unchanged:
 `launch_command:` is still the line exactly as entered.
 
+THE INHERIT FILE: the entered line never holds the hidden `--inherit-file`,
+so a launch that had one records its PATH (never a value) as a third key,
+`inherit_file:`, for `session respawn`. It reaches the record call the same
+way, as INHERIT_FILE_ENV.
+
 A RESUME RECORDS NEITHER (ruling 6). A resume writes no record at all
 (`plan.assemble_resume`): an unkeyed resume keeps the source's own dir and
 its written-once record, so it reports the ORIGINAL line; a keyed resume
@@ -93,7 +99,8 @@ RECORD_DIR = "launch"
 #: script's environment, never its argv (ruling 7, F2). Internal plumbing.
 LAUNCH_COMMAND_ENV = "SESSION_RECORD_LAUNCH_COMMAND"
 LAUNCH_DIR_ENV = "SESSION_RECORD_LAUNCH_DIR"
-LAUNCH_ENV_NAMES = (LAUNCH_COMMAND_ENV, LAUNCH_DIR_ENV)
+INHERIT_FILE_ENV = "SESSION_RECORD_INHERIT_FILE"
+LAUNCH_ENV_NAMES = (LAUNCH_COMMAND_ENV, LAUNCH_DIR_ENV, INHERIT_FILE_ENV)
 LAUNCH_FROM_ENV_FLAG = "--launch-from-env"
 GITIGNORE = ".gitignore"
 ENV_FILE = "env"
@@ -267,6 +274,7 @@ class LaunchRecord(NamedTuple):
     secret_names  the agent file's declared secrets: masked by name always
     launch_command  the line as ENTERED (shell text); "" records neither key
     launch_dir    the directory it was entered from
+    inherit_file  the `--inherit-file` PATH this launch read; "" for none
     """
 
     session_dir: str
@@ -277,15 +285,20 @@ class LaunchRecord(NamedTuple):
     secret_names: tuple
     launch_command: str = ""
     launch_dir: str = ""
+    inherit_file: str = ""
 
 
 def launch_environ(record: LaunchRecord | None) -> dict[str, str]:
     """What `run.execute` adds to the script's environment for RECORD's call:
-    the entered line and its directory, or nothing when there is no line
-    to record (no record, or one with no `launch_command`)."""
+    the entered line, its directory and the inherit file's path if there is
+    one, or nothing when there is no line to record (no record, or one with
+    no `launch_command`)."""
     if record is None or not record.launch_command:
         return {}
-    return {LAUNCH_COMMAND_ENV: record.launch_command, LAUNCH_DIR_ENV: record.launch_dir}
+    env = {LAUNCH_COMMAND_ENV: record.launch_command, LAUNCH_DIR_ENV: record.launch_dir}
+    if record.inherit_file:
+        env[INHERIT_FILE_ENV] = record.inherit_file
+    return env
 
 
 def entered_line(argv: Iterable[str]) -> str:
@@ -352,11 +365,15 @@ def render_record_call(record: LaunchRecord, vendor_argv: str,
     for name in record.secret_names:
         parts += ["--secret", shlex.quote(name)]
     parts += ["--", vendor_argv]
+    # The inherit name only when this launch hands it down: an inherited one
+    # is already dropped (`run.script_environ`).
+    handed = [name for name in LAUNCH_ENV_NAMES
+              if name != INHERIT_FILE_ENV or record.inherit_file]
     return "\n".join([
         "# launch record: env (secrets masked), command, startup files",
         f"# -> {record.shown_dir}/{RECORD_DIR}/ (written once, 0600, git-ignored)",
         " ".join(parts) + " || :",
-        "unset " + " ".join(LAUNCH_ENV_NAMES),
+        "unset " + " ".join(handed),
     ])
 
 
@@ -371,7 +388,9 @@ def git_ignore_state(path: str, environ: Mapping[str, str] | None = None) -> str
         env.pop(name, None)
     try:
         result = subprocess.run(
-            ["git", "-C", os.path.dirname(path), "check-ignore", "-q", "--",
+            # check-ignore runs a configured core.fsmonitor,
+            # and PATH may be in a seat's own repo.
+            ["git", "-c", "core.fsmonitor=false", "-C", os.path.dirname(path), "check-ignore", "-q", "--",
              os.path.basename(path)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
             timeout=GIT_TIMEOUT_S, check=False)
@@ -392,10 +411,12 @@ def _write_new(path: str, text: str) -> None:
 
 
 def render_command(vendor_argv: list[str], start_command: str, work_dir: str,
-                   launch_command: str = "", launch_dir: str = "") -> str:
+                   launch_command: str = "", launch_dir: str = "",
+                   inherit_file: str = "") -> str:
     """`key: value` lines; each value is shell-quoted text that
     `shlex.split` turns back into the argv. Three always, then the entered
-    line and its directory when there is one (both, or neither). A value
+    line and its directory when there is one (both, or neither), then the
+    inherit file's path when there is one too. A value
     may hold a newline inside its quotes: `parse_command` reads it back."""
     text = (f"vendor: {shlex.join(vendor_argv)}\n"
             f"start: {start_command}\n"
@@ -403,6 +424,8 @@ def render_command(vendor_argv: list[str], start_command: str, work_dir: str,
     if launch_command:
         text += (f"launch_command: {launch_command}\n"
                  f"launch_dir: {shlex.quote(launch_dir)}\n")
+        if inherit_file:
+            text += f"inherit_file: {shlex.quote(inherit_file)}\n"
     return text
 
 
@@ -454,7 +477,7 @@ def write_record(session_dir: str, environ: Mapping[str, str], vendor_argv: list
                  start_command: str = "", work_dir: str = "",
                  files: Iterable[tuple[str, str]] = (), secret_names: Iterable[str] = (),
                  launch_command: str = "", launch_dir: str = "",
-                 ) -> str | None:
+                 inherit_file: str = "") -> str | None:
     """Write the record into `<session_dir>/launch/` once. Returns its path,
     or None when nothing was recorded (a record is there already, or the
     guard refused). The dir itself may exist: the launcher's own files
@@ -478,7 +501,8 @@ def write_record(session_dir: str, environ: Mapping[str, str], vendor_argv: list
     _write_new(os.path.join(directory, ENV_FILE), render_env(environ, secret_names))
     _write_new(os.path.join(directory, COMMAND_FILE),
                render_command(vendor_argv, start_command, work_dir,
-                              launch_command=launch_command, launch_dir=launch_dir))
+                              launch_command=launch_command, launch_dir=launch_dir,
+                              inherit_file=inherit_file))
     _write_new(os.path.join(directory, STARTUP_FILE), render_startup_files(files))
     return directory
 
@@ -540,10 +564,11 @@ def main(argv: list[str] | None = None, environ: Mapping[str, str] | None = None
         for item in args.file:
             tag, _sep, path = item.partition("=")
             files.append((tag, path))
-        launch_command = launch_dir = ""
+        launch_command = launch_dir = inherit_file = ""
         if args.launch_from_env:
             launch_command = environ.get(LAUNCH_COMMAND_ENV, "")
             launch_dir = environ.get(LAUNCH_DIR_ENV, "")
+            inherit_file = environ.get(INHERIT_FILE_ENV, "")
             if not launch_command:
                 print(f"{PROG}: {LAUNCH_COMMAND_ENV} was not handed down; the record "
                       "has no launch_command", file=sys.stderr)
@@ -553,7 +578,7 @@ def main(argv: list[str] | None = None, environ: Mapping[str, str] | None = None
                      args.vendor_argv, start_command=args.start_command,
                      work_dir=args.cwd or os.getcwd(), files=files,
                      secret_names=args.secret, launch_command=launch_command,
-                     launch_dir=launch_dir)
+                     launch_dir=launch_dir, inherit_file=inherit_file)
     except SystemExit:
         print(f"{PROG}: bad arguments; nothing recorded", file=sys.stderr)
     except Exception as error:  # noqa: BLE001 - a record never costs a session
@@ -562,6 +587,7 @@ def main(argv: list[str] | None = None, environ: Mapping[str, str] | None = None
 
 
 __all__ = [
+    "INHERIT_FILE_ENV",
     "LAUNCH_COMMAND_ENV",
     "LAUNCH_DIR_ENV",
     "LAUNCH_ENV_NAMES",

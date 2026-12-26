@@ -123,6 +123,27 @@ def key_init_path(environ: Mapping[str, str] | None = None) -> str:
     return os.path.expanduser(environ.get(KEY_INIT_ENV) or DEFAULT_KEY_INIT)
 
 
+#: The git config keys that make every commit and tag ask the signer.
+SIGNING_KEYS = ("commit.gpgsign", "tag.gpgsign")
+
+
+def git_signing_off(env: Mapping[str, str]) -> dict[str, str]:
+    """A copy of ENV whose git env pairs no longer ask for signing: for each
+    n whose GIT_CONFIG_KEY_n is `commit.gpgsign` or `tag.gpgsign` (any
+    case), GIT_CONFIG_VALUE_n is `false`. Nothing is dropped or renumbered;
+    GIT_CONFIG_COUNT and every other name stay as they were. A fenced seat
+    cannot reach its signer, so plain git there commits unsigned; the key
+    block stays for what runs outside the fence."""
+    out = dict(env)
+    for name, value in env.items():
+        if not name.startswith("GIT_CONFIG_KEY_"):
+            continue
+        index = name[len("GIT_CONFIG_KEY_"):]
+        if value.strip().lower() in SIGNING_KEYS:
+            out[f"GIT_CONFIG_VALUE_{index}"] = "false"
+    return out
+
+
 def mint_identity(agent: Agent, root: str | None = None, keyed: bool = False,
                   environ: Mapping[str, str] | None = None,
                   reap_pid: int | None = None, no_register: bool = False,

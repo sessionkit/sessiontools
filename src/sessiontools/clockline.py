@@ -23,6 +23,15 @@ payload names, once this batch's own assistant row is on disk
 `CONTEXT_MAX` tightens it as it does for `session context`. Nothing in
 `settle` is changed; its helpers are imported.
 
+THE TAPE LINE. While `mouth record` rolls, a second line follows the clock:
+
+    [tape] mouth record rolling since 12:34, take NAME
+
+It rides the clock switch (a clock-off session, and a subagent's batch, hear
+none and never run `mouth`). SESSIONTOOLS_HOOK_TAPE=off (or 0/false/no)
+switches it off. The clock line itself is unchanged, byte for byte. No take,
+a failing or slow `mouth` (0.5 s, its process group killed): no second line.
+
 NEVER A GUESS. A window that cannot be known renders `ctx 182K/?`; no
 transcript, no usage row, or the `<synthetic>` zero tail (used 0 after a
 real peak, see `window.Usage`) renders `ctx ?`. The clock is still said.
@@ -36,6 +45,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import signal
+import subprocess
 import sys
 import time
 from collections.abc import Mapping
@@ -47,6 +59,18 @@ SWITCH_ENV = "SESSIONTOOLS_HOOK_CLOCK"
 #: Exactly these (any case) switch the line on. No whitespace is trimmed:
 #: the shim's `case` decides first and trims nothing, so the two agree.
 ON_WORDS = frozenset({"on", "1", "true", "yes"})
+
+WORKTAG_ENV = "SESSIONTOOLS_HOOK_WORKTAG"
+
+#: Exactly these (any case) switch the worktag note off. Unset is on.
+OFF_WORDS = frozenset({"off", "0", "false", "no"})
+
+TAPE_ENV = "SESSIONTOOLS_HOOK_TAPE"
+
+#: Seconds `mouth` may take, each of the two waits (before and after killpg).
+TAPE_TIMEOUT_S = 0.5
+
+_TAPED = re.compile(r"taped: take (.+) \(since (\d{1,2}:\d{2})\)\s*")
 
 #: The clock, as `date '+%H:%M %Z'` prints it.
 CLOCK_FORMAT = "%H:%M %Z"
@@ -71,7 +95,76 @@ def reading(usage: window.Usage | None) -> int | None:
     return usage.used
 
 
-def line(now: time.struct_time, used: int | None, size: int | None) -> str:
+def turn_batches(path) -> int:
+    """Tool batches since the last real prompt: distinct assistant message
+    ids that carry a tool_use, after the last `user` row that is not only
+    tool results. No prompt found: counted from the top. Unreadable: 0."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except (OSError, ValueError, TypeError):
+        return 0
+    ids: set = set()
+    anon = 0
+    for raw in text.splitlines():
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        msg = row.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if row.get("type") == "user":
+            only_results = (isinstance(content, list) and bool(content) and all(
+                isinstance(i, dict) and i.get("type") == "tool_result"
+                for i in content))
+            if not only_results:
+                ids, anon = set(), 0
+        elif row.get("type") == "assistant" and isinstance(content, list):
+            if any(isinstance(i, dict) and i.get("type") == "tool_use"
+                   for i in content):
+                mid = msg.get("id")
+                if isinstance(mid, str) and mid:
+                    ids.add(mid)
+                else:
+                    anon += 1
+    return len(ids) + anon
+
+
+def _pane_ask(pane: str) -> str | None:
+    """The pane's @ask, stripped; None on any failure, timeout or non-zero exit."""
+    try:
+        done = subprocess.run(
+            ["tmux", "show-options", "-pqv", "-t", pane, "@ask"],
+            capture_output=True, text=True, timeout=0.5)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if done.returncode != 0:
+        return None
+    return done.stdout.strip()
+
+
+def worktag_wanted(env: Mapping[str, str]) -> bool:
+    """The cheap gates: in tmux (`TMUX_PANE` set) and the worktag switch
+    not off. Checked before any transcript is parsed for counting."""
+    if not env.get("TMUX_PANE", ""):
+        return False
+    return env.get(WORKTAG_ENV, "").lower() not in OFF_WORDS
+
+
+def no_worktag(env: Mapping[str, str], count: int) -> bool:
+    """True on the 5th, 25th, 45th batch of a turn, in tmux, switch not off,
+    when the pane's @ask is empty. Never a guess."""
+    if count < 5 or (count - 5) % 20 != 0:
+        return False
+    if not worktag_wanted(env):
+        return False
+    return _pane_ask(env["TMUX_PANE"]) == ""
+
+
+def line(now: time.struct_time, used: int | None, size: int | None,
+         no_tag: bool = False) -> str:
     """The first line: `[clock] HH:MM TZ | ctx used/max (pct%)`, or its
     degraded forms `ctx used/?` and `ctx ?`."""
     if used is None:
@@ -81,19 +174,50 @@ def line(now: time.struct_time, used: int | None, size: int | None) -> str:
     else:
         ctx = (f"ctx {window.fmt_tokens(used)}/{window.fmt_tokens(size)} "
                f"({used * 100 // size}%)")
-    return f"[clock] {clock(now)} | {ctx}"
+    out = f"[clock] {clock(now)} | {ctx}"
+    return out + " | no worktag" if no_tag else out
 
 
-def _usage(payload: Mapping[str, object], env: Mapping[str, str]) -> window.Usage | None:
-    """This batch's fold, or None: no transcript, or one that cannot be read."""
-    path = settle._transcript(payload, env)
-    if path is None:
+def tape_line(env: Mapping[str, str]) -> str | None:
+    """The `[tape] ...` line while `mouth record` rolls, else None. Never
+    raises, never waits past 0.5 s, never leaves a child holding the pipe."""
+    if env.get(TAPE_ENV, "").lower() in OFF_WORDS:
         return None
     try:
-        settle.await_batch_row(path, settle.batch_ids(payload))
-        return window.scan(path)
-    except OSError:
+        proc = subprocess.Popen(
+            ["mouth", "record", "status", "--brief"], stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, start_new_session=True, env=dict(env),
+            text=True, errors="replace")
+    except (OSError, ValueError, subprocess.SubprocessError):
         return None
+    try:
+        out, _ = proc.communicate(timeout=TAPE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            proc.communicate(timeout=TAPE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.stdout.close()
+            except (OSError, ValueError, AttributeError):
+                pass
+        except (OSError, ValueError):
+            pass
+        return None
+    except (OSError, ValueError):
+        return None
+    if proc.returncode != 0:
+        return None
+    first = out.splitlines()[0].strip() if out.strip() else ""
+    if not first:
+        return None
+    m = _TAPED.fullmatch(first)
+    if m:
+        return f"[tape] mouth record rolling since {m.group(2)}, take {m.group(1)}"
+    return "[tape] " + first
 
 
 def decide(env: Mapping[str, str], payload: object,
@@ -108,10 +232,22 @@ def decide(env: Mapping[str, str], payload: object,
         return None
     if payload.get("agent_id"):
         return None
-    usage = _usage(payload, env)
+    path = settle._transcript(payload, env)
+    usage = None
+    if path is not None:
+        try:
+            settle.await_batch_row(path, settle.batch_ids(payload))
+            usage = window.scan(path)
+        except OSError:
+            usage = None
     used = reading(usage)
     size = None if used is None else window.resolve_window(usage.model, used, env)
-    return line(time.localtime() if now is None else now, used, size)
+    no_tag = False
+    if path is not None and worktag_wanted(env):
+        no_tag = no_worktag(env, turn_batches(path))
+    text = line(time.localtime() if now is None else now, used, size, no_tag)
+    tape = tape_line(env)
+    return text + "\n" + tape if tape else text
 
 
 def main(stdin=None, stdout=None, env: Mapping[str, str] | None = None) -> int:

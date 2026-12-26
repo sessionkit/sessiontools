@@ -10,9 +10,13 @@ seat: parked or not, clean or not, and why.
   the evidence beside it.
 - **Positive evidence only.** Each check reads PASS, FAIL or UNKNOWN, and
   UNKNOWN is never PASS. A seat is clean only when all five PASS.
-- **It only records.** Nothing here kills a seat, sends mail, writes
-  config or computes a deadline. Whatever acts on a park is somebody
-  else's, and `session reap` does not read it.
+- **It records, and with one key does two things more.** Nothing here
+  kills a seat, writes config or computes a deadline. A seat whose own
+  layers set `idle.park_close` sleeps its hearing after a clean park, and
+  one that serves a store tells the store once
+  ([the `park_close` key](#the-park_close-key)). Whatever acts on a park
+  is somebody else's. `session reap`'s task class does not read it; its
+  idle class, `--class idle`, does ([closing a role seat][idle]).
 - **Parking buys no time.** The record holds when the last real work
   ended (`work_ended_at`), never the time of the park. Parking again with
   no work since keeps the old value.
@@ -101,6 +105,46 @@ work since the seat's previous park, that park's value is carried. With no
 work at all, it is the session's start. The park's own call never counts,
 whatever it chains, so a chained re-park cannot move it.
 
+## The `park_close` key
+
+A seat whose own layers (its agent file, seat layer or session layer)
+hold `idle.park_close` as the boolean `true` gets this. Any other seat
+gets none of it: no `hearing` line, no `note` line, no sleep, no mail.
+
+- **Clean** here means `tree` and `work` both PASS, read by one function,
+  `park.parked_clean`: a missing check is not clean, and no other check
+  is read. The idle tick and the maintainer starter read a park the same
+  way.
+- **The sleep.** After a clean park the seat runs `pager focus sleep
+  --until T`, T three minutes on, and the record keeps T as
+  `hearing_until`. A park inside those three minutes keeps the first T
+  and sleeps nothing more. Settings that cannot be read sleep nothing.
+- **The `hearing` line:** `off  until T` while it sleeps; else `on`, with
+  each of `tree` and `work` not PASS and its why, or `since T`, or
+  `no sleep on record`. A refused sleep reads `on  sleep failed: WHY`,
+  and unreadable settings say so. `--check` prints the line too, and
+  sleeps nothing.
+- **The note.** A seat that serves a store (a name `STORE+role`) tells
+  the store once. When `tree` or `work` is not PASS, one `note` atom goes
+  to the store with each failing check's line, read again whole. A clean
+  park reads what waits (`atom store maintainer waiting STORE --format json
+  --dry-run`); with asks untaken or moves unanswered it sends one `note`
+  naming them, an `untaken <ID>` line an ask, then an `unanswered <ID>`
+  line a move. Each note carries `park`, the session id (the header
+  `Park:`), so atom's moves do not take it for the seat's answer.
+- **The `note` line:** `sent`; `told  already` when the lines are the
+  last park's (the same digest, `note_digest`: nothing is sent); or
+  `fail` (not read, or not sent: the next park tries again).
+- **`shown`.** The record lists the ids the clean park read, asks then
+  moves, each once, in brackets: `[]` when none waited, null when it did
+  not read. A park that holds prints a `shown ID` line for each, after
+  `note`, and so does `--check`. The starter reads it: a store whose
+  waiting ids were all shown to its last seat's clean park starts no seat
+  for them ([the judge][maintainer]).
+
+What closes such a seat is the idle tick's: at a clean park, at once
+([closing a role seat][idle]).
+
 ## Reading another seat: `--check SEAT`
 
 - **SEAT** is a live seat's name, repo or session-id prefix, matched over
@@ -156,16 +200,19 @@ The live checks are still printed, so you see what a park would find.
 `--json` prints one object: `v`, `session_id`, `name`, `parked`,
 `why_not_parked` (null while parked), `turn` (what unparked it: `kind`,
 which is `turn`, `work`, `busy` or `transcript`, with `at` and `origin`;
-null while parked), `clean`, `checks` (each `name`, `word`, `why`) and
-`record`, the park as read, or null.
+null while parked), `clean`, `checks` (each `name`, `word`, `why`),
+`record`, the park as read, or null, and `hearing` and `note`, each its
+line, or null for a seat without `idle.park_close`.
 
 **The record, `park.json`** (contract v1), written atomically, `0600`, in
 the session dir (`$SESSIONS_DIR`, else the `sessions` leaf: `session path sessions`), which must
 already exist: `v`, `session_id`, `parked_at`, `work_ended_at`,
 `work_ended_why`, `letter`, `keep_until`, `keep_why`, `promises`
-(`declared`, `open`, `handed_on`), `checks` and `clean`. Times are epoch
-seconds. There is no deadline field. A record that is not a whole v1
-record for this session is unreadable, and unreadable means not parked.
+(`declared`, `open`, `handed_on`), `checks`, `clean`, and the three the
+`park_close` key writes: `hearing_until`, `note_digest` and `shown`.
+Times are epoch seconds. There is no deadline field. A record that is
+not a whole v1 record for this session is unreadable, and unreadable
+means not parked.
 
 ## Exit codes
 
@@ -198,5 +245,7 @@ dir. No test reads the host's seats, sends mail or writes live config. See
 [building and testing][building].
 
 [reap]: session-reap.md
+[maintainer]: session-maintainer.md#the-judge
+[idle]: session-reap-idle.md
 [pane-state]: pane-state-signal.md
 [building]: building-and-testing.md

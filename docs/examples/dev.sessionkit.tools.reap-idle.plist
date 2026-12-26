@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The idle tick: `session reap --class idle --yes --nudge`, once a minute.
+     Copy to ~/Library/LaunchAgents/, replace /Users/YOU (three places),
+     then: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.sessionkit.tools.reap-idle.plist
+     PATH must find tmux, git and message, and postfix's postconf and postmap
+     (in /usr/sbin): the starter reap runs after a close finds a store in a
+     realm folder through them. More: docs/session-reap-idle.md -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.sessionkit.tools.reap-idle</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/YOU/.local/bin/session</string>
+    <string>reap</string>
+    <string>--class</string>
+    <string>idle</string>
+    <string>--yes</string>
+    <string>--nudge</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>60</integer>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/Users/YOU/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/Users/YOU/.sessionkit/tools/log/reap-idle.out</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/YOU/.sessionkit/tools/log/reap-idle.out</string>
+</dict>
+</plist>

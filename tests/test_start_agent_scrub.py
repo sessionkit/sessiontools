@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import os
 import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -41,8 +40,6 @@ from sessiontools.start.environment import (
 
 AGENT_ENV = "CLAUDE_CODE_AGENT"
 
-on_macos = pytest.mark.skipif(sys.platform != "darwin",
-                              reason="the default seat is macOS-only until sessionmail SM-932")
 
 #: The stub vendor, plus what the exec'd process holds in AGENT_ENV
 #: (`<unset>` when absent). The real vendor sets it again from `--agent`;
@@ -88,6 +85,24 @@ def test_the_unset_line_run_in_bash_drops_an_inherited_seat_word():
     assert out == "<unset>"
 
 
+def test_claude_pid_is_session_identity():
+    """A driver seat (pi, codex) has no claude under it to stamp its own: a
+    parent's CLAUDE_PID left in place makes sessionmail drop the seat's
+    session words once that parent is no ancestor."""
+    assert "CLAUDE_PID" in SESSION_IDENTITY_VARS
+    assert "CLAUDE_PID" not in without_session_identity({"CLAUDE_PID": "4242", "PATH": "/bin"})
+    assert "CLAUDE_PID" in render_identity_unset().split()[1:]
+
+
+def test_the_unset_line_run_in_bash_drops_an_inherited_claude_pid():
+    """Measured in bash, as the seat word is: the vendor the script execs
+    gets no CLAUDE_PID from the launcher's caller."""
+    script = render_identity_unset() + '\nset -u\nprintf %s "${CLAUDE_PID-<unset>}"\n'
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True,
+                         env={"PATH": os.environ["PATH"], "CLAUDE_PID": "4242"}).stdout
+    assert out == "<unset>"
+
+
 def test_only_the_seat_word_joins_the_scrub():
     """Never EMAIL, TM_AGENT_ADDRESS or SESSIONMAIL_SUBSCRIBE: `tm kick` hands
     those to its seats through `session start`'s caller environment on
@@ -111,17 +126,18 @@ def test_a_server_born_inside_the_seat_never_gets_the_seat_word(tmp_path, monkey
               **INSIDE_THE_SEAT}
     envs = {}
 
-    def recording(arguments, environ=None):
+    def recording(arguments, environ=None, *, socket=None):
         envs[arguments[0]] = environ
         return "@9\n" if arguments[0] == "new-window" else ""
 
-    def placing(arguments, env=None):
+    def placing(arguments, socket=None, env=None):
         envs[arguments[0]] = env
         return SimpleNamespace(returncode=0, stdout="@9 %3 42\n", stderr="")
 
     monkeypatch.setattr(placement, "run_tmux", recording)
     monkeypatch.setattr(placement._tmux, "run", placing)
-    monkeypatch.setattr(placement, "session_exists", lambda name, environ=None: False)
+    monkeypatch.setattr(placement, "session_exists",
+                        lambda name, environ=None, *, socket=None: False)
     placement.place_pane("session start scout", str(tmp_path), "alpha", "scout", "t0k",
                          False, {}, environ=caller)
     assert AGENT_ENV not in envs["new-session"]
@@ -155,6 +171,7 @@ def test_a_plain_launch_hands_its_generators_no_word(tmp_path):
 
 # ---------- the vendor's environment, end to end ------------------------------------
 
+@pytest.mark.needs_host
 def test_a_plain_dash_launch_from_inside_the_seat_inherits_no_word(tmp_path):
     """SM-971 RQ1 probe 1, inverted: `session start -` from the seat's shell
     execs a vendor that holds no CLAUDE_CODE_AGENT and gets no `--agent`."""
@@ -165,7 +182,7 @@ def test_a_plain_dash_launch_from_inside_the_seat_inherits_no_word(tmp_path):
     assert inherited(record) == "<unset>"
 
 
-@on_macos
+@pytest.mark.needs_host
 def test_a_bare_start_beside_a_live_holder_inherits_no_word(tmp_path):
     """A second bare start, typed in the holder's own tree, runs plain and
     prints WILL_NOT_HEAR: that line is now true, because nothing hands it
@@ -182,7 +199,7 @@ def test_a_bare_start_beside_a_live_holder_inherits_no_word(tmp_path):
     assert inherited(record) == "<unset>"
 
 
-@on_macos
+@pytest.mark.needs_host
 def test_a_bare_start_that_takes_the_seat_gets_the_word_from_its_door(tmp_path):
     """The holder keeps its word: the bare start that TAKES the seat passes
     `--agent claude`, and the vendor sets the variable from that flag. It
@@ -198,7 +215,7 @@ def test_a_bare_start_that_takes_the_seat_gets_the_word_from_its_door(tmp_path):
     assert inherited(record) == "<unset>"
 
 
-@on_macos
+@pytest.mark.needs_host
 def test_a_named_seat_launch_gets_the_word_from_its_door(tmp_path):
     stubs = tmp_path / "stubs"
     message_stub(stubs)
@@ -211,6 +228,7 @@ def test_a_named_seat_launch_gets_the_word_from_its_door(tmp_path):
     assert inherited(record) == "<unset>"
 
 
+@pytest.mark.needs_host
 def test_a_named_launch_gets_its_word_from_its_door_not_the_callers(tmp_path):
     """`tm kick`'s road: `session start <role>` from inside a seat. The agent
     gets `--agent <role>`; the caller's `claude` never reaches it."""

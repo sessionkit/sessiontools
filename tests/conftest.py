@@ -6,6 +6,8 @@ placement, inherited the developer's `$TMUX`, and opened windows in the
 LIVE tmux server - one of them, with no `AGENTS_DIR` of its own, launched
 the real agent file of a running agent, keyed. So, for every test:
 
+- NO shared socket folder: `tmux.REALM_DIR`, in this process, names a folder
+  that is not there, so `sockets()` never reaches the host's servers;
 - a PRIVATE tmux server: `TMUX_TMPDIR` is a fresh short directory (a unix
   socket path is capped near 104 bytes on macOS, so never pytest's deep
   tmp_path), `TMUX` and `TMUX_PANE` are unset, and the server, if a test
@@ -16,6 +18,8 @@ the real agent file of a running agent, keyed. So, for every test:
   directory, so `session start`'s front door (SESH-497, ST-46) never reads
   the live fleet's `~/.claude/sessions` - a live `scout` there would refuse
   a test's launch, and an empty one is the hermetic default;
+- an EMPTY pi sidecar folder: `SESSION_PI_SIDECAR_DIR`, the same wall
+  for the pi seats' sidecars (`claude_code.pi_sidecar_dir`);
 - SESSION_STATE_DIR SET to a fresh directory, so `session list`'s snapshot
   (ST-111) is never the real one and never shared between tests, with
   SESSION_LIST_FRESH and SESSION_LIST_MAX_AGE unset;
@@ -55,7 +59,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import tempfile
 from datetime import UTC, datetime
 
 # The private-word guards read their list at run time and skip loudly without it.
@@ -64,15 +67,46 @@ import _scanlist
 # A skipped ledger token-count gate ends the run with ONE loud banner (ST-178).
 import ledger_skip_support
 import pytest
+from _shorttmp import short_tmp
 from start_support import WALLED_BIN, WALLED_STUBS
 
-from sessiontools import busy, settings
+from sessiontools import busy, settings, tmux
 from sessiontools.account import registry as account_registry
 from sessiontools.settings import SETTINGS_FILE_ENV
 
 # Every typed test time is ANCHOR-relative (shell fixtures use ANCHOR=2030-06-09T12:34:56Z / ANCHOR_SUMMER=2030-12-08T12:34:56Z).
 ANCHOR = datetime(2030, 6, 9, 12, 34, 56, tzinfo=UTC)  # Sun; mid-year
 ANCHOR_SUMMER = datetime(2030, 12, 8, 12, 34, 56, tzinfo=UTC)  # Sun; year-end, the other side of any DST change
+
+# The worker fence's two marks (hermetic suites design v2, Lever B2). Each is skipped when HERMETIC=1.
+HERMETIC_MARKS = {
+    "needs_localhost": "binds or connects a TCP or UDP port on 127.0.0.1",
+    "needs_host": "needs the host: a pty, a tmux server that opens one, the real ssh, a sibling repo, a model cache or the audio system's components",
+}
+# A test that uses one of these fixtures, directly or through another fixture, gets its mark.
+FIXTURE_MARKS = {
+    "term": "needs_host",      # test_account_new.py: os.openpty()
+    "servers": "needs_host",   # test_atomnote_worktag_hook.py: two tmux servers
+    "server": "needs_host",    # test_upwatch.py, test_reap_tmux.py, test_pane_state_tmux.py: a tmux server
+}
+
+
+def pytest_configure(config):
+    for name, why in HERMETIC_MARKS.items():
+        config.addinivalue_line("markers", f"{name}: {why}; skipped when HERMETIC=1")
+
+
+def pytest_collection_modifyitems(config, items):
+    for item in items:
+        for fixture, mark in FIXTURE_MARKS.items():
+            if fixture in getattr(item, "fixturenames", ()):
+                item.add_marker(getattr(pytest.mark, mark))
+    if os.environ.get("HERMETIC") == "1":
+        for item in items:
+            for name in HERMETIC_MARKS:
+                if item.get_closest_marker(name):
+                    item.add_marker(pytest.mark.skip(reason=f"{name}: HERMETIC=1"))
+                    break
 
 
 def pytest_terminal_summary(terminalreporter) -> None:
@@ -83,14 +117,28 @@ def pytest_terminal_summary(terminalreporter) -> None:
     _scanlist.summary(terminalreporter)
 
 
+def _tmux_sockets_dir() -> str:
+    """A fresh folder for TMUX_TMPDIR whose tmux socket path fits sun_path.
+
+    Tries $SESSIONTOOLS_TEST_TMUX_DIR (made if missing), then /tmp, then
+    tempfile.gettempdir(); a candidate that raises OSError is passed over, and
+    the first whose `<d>/tmux-UID/default` is at most 100 bytes wins."""
+    return short_tmp("st-tmux-", os.path.join(f"tmux-{os.getuid()}", "default"))
+
+
 @pytest.fixture(autouse=True)
 def _walled_off_from_the_live_sessions(monkeypatch, tmp_path_factory):
-    sockets = tempfile.mkdtemp(prefix="st-tmux-", dir="/tmp")
+    sockets = _tmux_sockets_dir()
     monkeypatch.setenv("TMUX_TMPDIR", sockets)
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.delenv("TMUX_PANE", raising=False)
+    # `tmux.sockets()` also scans a folder the whole HOST shares: point the
+    # built-in default at one that is not there.
+    monkeypatch.setattr(tmux, "REALM_DIR", os.path.join(sockets, "no-realm"))
     monkeypatch.setenv("AGENTS_DIR", str(tmp_path_factory.mktemp("no-agents")))
     monkeypatch.setenv("SESSION_SIDECAR_DIR", str(tmp_path_factory.mktemp("no-sidecars")))
+    # The pi seats' sidecars (claude_code.pi_sidecar_dir): the same wall.
+    monkeypatch.setenv("SESSION_PI_SIDECAR_DIR", str(tmp_path_factory.mktemp("no-pi-sidecars")))
     # Every session dir in a test lands here: since task 4.1 the default
     # root is the REAL $HOME/.session/sessions, so the wall is SET, never
     # merely cleared (a taskmaster pane exports its own; this replaces it).

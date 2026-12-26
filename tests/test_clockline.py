@@ -14,6 +14,8 @@ import io
 import json
 import os
 import re
+import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -571,3 +573,263 @@ def test_decide_is_none_unless_switched_on_and_handed_an_object(tmp_path):
     assert clockline.decide({}, payload(over)) is None
     assert clockline.decide(dict(ON), "not a dict") is None
     assert clockline.decide(dict(ON), payload(over)) is not None
+
+
+# 9. The worktag note --------------------------------------------------------
+
+def _rows(path: Path, rows: list[dict]) -> Path:
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    return path
+
+
+def _prompt(text="go"):
+    return {"type": "user", "message": {"role": "user", "content": text}}
+
+
+def _result():
+    return {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t", "content": "ok"}]}}
+
+
+def _tool(mid: str, calls: int = 1):
+    return {"type": "assistant", "message": {"id": mid, "content": [
+        {"type": "tool_use", "id": f"{mid}-{i}", "name": "Bash", "input": {}}
+        for i in range(calls)]}}
+
+
+def _no_tag(monkeypatch, ask, count, env=None):
+    monkeypatch.setattr(clockline, "_pane_ask", lambda pane: ask)
+    env = {"TMUX_PANE": "%1"} if env is None else env
+    return clockline.no_worktag(env, count)
+
+
+def _said_through_decide(tmp_path, monkeypatch, env, batches, ask=""):
+    """Say `decide` once per batch count; return the said-flags."""
+    monkeypatch.setattr(clockline, "_pane_ask", lambda pane: ask)
+    out = []
+    for n in batches:
+        p = _rows(tmp_path / f"t{n}.jsonl", [_prompt()] + [_tool(f"m{i}") for i in range(n)])
+        text = clockline.decide(env, {"transcript_path": str(p)}, now=NOW)
+        out.append(text.endswith(" | no worktag"))
+    return out
+
+
+def _after_prompt(tmp_path, n_before, n_after):
+    rows = ([_prompt()] + [_tool(f"a{i}") for i in range(n_before)] + [_prompt()]
+            + [_tool(f"b{i}") for i in range(n_after)])
+    return _rows(tmp_path / "reset.jsonl", rows)
+
+
+@pytest.mark.parametrize("case", ["marks", "prompt-resets", "ask-set", "no-pane", "switch-off"])
+def test_no_worktag_said(tmp_path, monkeypatch, case):
+    pane = {**ON, "TMUX_PANE": "%1"}
+    if case == "marks":
+        monkeypatch.setattr(clockline, "_pane_ask", lambda pane: "")
+        for n in range(1, 31):
+            p = _rows(tmp_path / f"t{n}.jsonl",
+                      [_prompt()] + [_tool(f"m{i}") for i in range(n)])
+            text = clockline.decide(pane, {"transcript_path": str(p)}, now=NOW)
+            assert text.endswith(" | no worktag") is (n in (5, 25)), n
+    elif case == "prompt-resets":
+        monkeypatch.setattr(clockline, "_pane_ask", lambda pane_: "")
+        for n in range(1, 5):
+            p = _after_prompt(tmp_path, 4, n)
+            text = clockline.decide(pane, {"transcript_path": str(p)}, now=NOW)
+            assert not text.endswith(" | no worktag"), n
+    else:
+        env = {"ask-set": pane, "no-pane": dict(ON),
+               "switch-off": {**pane, clockline.WORKTAG_ENV: "off"}}[case]
+        ask = "wren" if case == "ask-set" else ""
+        assert not any(_said_through_decide(tmp_path, monkeypatch, env, [5, 25, 45], ask))
+
+
+def test_pane_ask_none_is_not_said(monkeypatch):
+    assert _no_tag(monkeypatch, None, 5) is False
+
+
+def test_switch_off_never_counts(tmp_path, monkeypatch):
+    def boom(path):
+        raise AssertionError("turn_batches called")
+    monkeypatch.setattr(clockline, "turn_batches", boom)
+    p = _rows(tmp_path / "t.jsonl", [_prompt(), _tool("a")])
+    env = {**ON, "TMUX_PANE": "%1", clockline.WORKTAG_ENV: "off"}
+    assert clockline.decide(env, {"transcript_path": str(p)}, now=NOW).startswith("[clock]")
+    assert clockline.worktag_wanted(env) is False
+    assert clockline.worktag_wanted({"TMUX_PANE": "%1"}) is True
+    assert clockline.worktag_wanted({}) is False
+
+
+def test_pane_ask_none_on_failure(monkeypatch):
+    def boom(*a, **k):
+        raise subprocess.TimeoutExpired("tmux", 0.5)
+    monkeypatch.setattr(clockline.subprocess, "run", boom)
+    assert clockline._pane_ask("%1") is None
+    monkeypatch.setattr(clockline.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 1, "x\n", ""))
+    assert clockline._pane_ask("%1") is None
+    monkeypatch.setattr(clockline.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 0, " \n", ""))
+    assert clockline._pane_ask("%1") == ""
+
+
+def test_turn_batches_counts_parallel_calls_once(tmp_path):
+    p = _rows(tmp_path / "t.jsonl", [_prompt(), _tool("a", 3), _result(),
+                                     _tool("a", 3), _tool("b")])
+    assert clockline.turn_batches(p) == 2
+
+
+def test_turn_batches_restarts_at_a_prompt_not_a_tool_result(tmp_path):
+    rows = [_tool("a"), _result(), _tool("b"), _result()]
+    assert clockline.turn_batches(_rows(tmp_path / "t.jsonl", rows)) == 2
+    rows += [_prompt(), _tool("c")]
+    assert clockline.turn_batches(_rows(tmp_path / "t.jsonl", rows)) == 1
+    list_prompt = {"type": "user", "message": {"content": [{"type": "text", "text": "hi"}]}}
+    rows += [list_prompt, _tool("d"), _tool("e")]
+    assert clockline.turn_batches(_rows(tmp_path / "t.jsonl", rows)) == 2
+
+
+def test_turn_batches_skips_bad_lines_and_unreadable_file(tmp_path):
+    p = tmp_path / "t.jsonl"
+    p.write_text("{nope\n" + json.dumps(_tool("a")) + "\n")
+    assert clockline.turn_batches(p) == 1
+    assert clockline.turn_batches(tmp_path / "missing.jsonl") == 0
+
+
+def test_line_no_tag_suffix_and_default_unchanged():
+    base = clockline.line(NOW, 182_000, 1_000_000)
+    assert base == "[clock] 12:34 UTC | ctx 182K/1.00M (18%)"
+    assert clockline.line(NOW, 182_000, 1_000_000, no_tag=True) == base + " | no worktag"
+    assert clockline.line(NOW, 182_000, 1_000_000, False) == base
+
+
+def test_decide_asks_tmux_only_on_the_mark(tmp_path, monkeypatch):
+    asked = []
+    monkeypatch.setattr(clockline, "_pane_ask", lambda pane: asked.append(pane) or "")
+    env = {**ON, "TMUX_PANE": "%1"}
+    for n, expect in ((4, False), (5, True)):
+        rows = [_prompt()] + [_tool(f"m{i}") for i in range(n)]
+        p = _rows(tmp_path / f"t{n}.jsonl", rows)
+        text = clockline.decide(env, {"transcript_path": str(p)}, now=NOW)
+        assert text.endswith(" | no worktag") is expect
+        assert bool(asked) is expect
+
+
+# --- the tape line ---------------------------------------------------------
+
+def _mouth(tmp_path: Path, body: str) -> dict:
+    """A stub `mouth` first on a PATH of its own; returns the env."""
+    bindir = tmp_path / "mbin"
+    bindir.mkdir(exist_ok=True)
+    stub = bindir / "mouth"
+    stub.write_text('#!/bin/bash\n[ "$1" = --warm ] && exit 0\n' + body)
+    stub.chmod(0o755)
+    # A new script's first exec can take 2 s on macOS: run it once here.
+    subprocess.run([str(stub), "--warm"], check=True)
+    return {**ON, "PATH": f"{bindir}{os.pathsep}/usr/bin{os.pathsep}/bin"}
+
+
+def _decide(tmp_path, env, **extra):
+    p = transcript(tmp_path, 182_000)
+    return clockline.decide(env, payload(p, **extra), now=NOW)
+
+
+CLOCK = "[clock] 12:34 UTC | ctx 182K/1.00M (18%)"
+
+
+def test_tape_line_added_while_a_take_rolls(tmp_path, monkeypatch):
+    env = _mouth(tmp_path, "echo 'taped: take intro (since 09:05)'\necho more\n")
+    assert _decide(tmp_path, env) == (
+        CLOCK + "\n[tape] mouth record rolling since 09:05, take intro")
+
+
+def test_tape_nonzero_exit_leaves_the_clock_alone(tmp_path, monkeypatch):
+    env = _mouth(tmp_path, "echo 'taped: take x (since 09:05)'\nexit 1\n")
+    assert _decide(tmp_path, env) == CLOCK
+
+
+def test_tape_other_form_is_passed_through(tmp_path, monkeypatch):
+    env = _mouth(tmp_path, "echo 'idle: nothing'\n")
+    assert _decide(tmp_path, env) == CLOCK + "\n[tape] idle: nothing"
+
+
+def test_tape_empty_output_is_silent(tmp_path, monkeypatch):
+    env = _mouth(tmp_path, "exit 0\n")
+    assert _decide(tmp_path, env) == CLOCK
+
+
+@pytest.mark.parametrize("word", ["off", "OFF", "0", "false", "no"])
+def test_tape_off_never_runs_mouth(tmp_path, word, monkeypatch):
+    marker = tmp_path / "ran"
+    env = _mouth(tmp_path, f"touch {marker}\necho 'taped: take x (since 09:05)'\n")
+    env[clockline.TAPE_ENV] = word
+    assert _decide(tmp_path, env) == CLOCK
+    assert not marker.exists()
+
+
+def test_no_mouth_on_path_leaves_the_clock_alone(tmp_path, monkeypatch):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    env = {**ON, "PATH": str(empty)}
+    assert _decide(tmp_path, env) == CLOCK
+
+
+def _gone(pid, within=1.0):
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_hung_mouth_is_killed_with_its_children(tmp_path, monkeypatch):
+    monkeypatch.setattr(clockline, "TAPE_TIMEOUT_S", 1.5)
+    pidfile = tmp_path / "pid"
+    env = _mouth(tmp_path, f"sleep 30 & echo $! > {pidfile}; wait\n")
+    t0 = time.monotonic()
+    try:
+        assert _decide(tmp_path, env) == CLOCK
+        assert time.monotonic() - t0 < 4.0
+        pid = int(pidfile.read_text())
+        assert _gone(pid)
+    finally:
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
+
+
+def test_a_grandchild_that_leaves_the_group_cannot_hold_the_hook(tmp_path, monkeypatch):
+    monkeypatch.setattr(clockline, "TAPE_TIMEOUT_S", 1.0)
+    pidfile = tmp_path / "pid"
+    code = ("import os,time;os.setsid();"
+            f"open({str(pidfile)!r},'w').write(str(os.getpid()));time.sleep(30)")
+    env = _mouth(tmp_path, f"{sys.executable} -c {shlex.quote(code)}\n")
+    t0 = time.monotonic()
+    try:
+        assert _decide(tmp_path, env) == CLOCK
+        assert time.monotonic() - t0 < 3.0
+        assert pidfile.exists(), "the grandchild never left the group"
+    finally:
+        try:
+            os.kill(int(pidfile.read_text()), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+
+
+def test_subagent_batch_is_silent_and_never_runs_mouth(tmp_path, monkeypatch):
+    marker = tmp_path / "ran"
+    env = _mouth(tmp_path, f"touch {marker}\necho 'taped: take x (since 09:05)'\n")
+    assert _decide(tmp_path, env, agent_id="a1") is None
+    assert not marker.exists()
+
+
+def test_clock_off_never_runs_mouth(tmp_path, monkeypatch):
+    marker = tmp_path / "ran"
+    env = _mouth(tmp_path, f"touch {marker}\necho 'taped: take x (since 09:05)'\n")
+    del env["SESSIONTOOLS_HOOK_CLOCK"]
+    assert _decide(tmp_path, env) is None
+    assert not marker.exists()

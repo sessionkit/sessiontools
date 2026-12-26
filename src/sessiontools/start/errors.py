@@ -9,6 +9,9 @@ already held by a live session (`holders`): its own code, so a
 caller can tell "someone holds this agent" from a failure or a usage error.
 130 is Ctrl-C at the home-folder question (`homefolder`), before anything
 is minted: the shell's own code for an interrupt.
+`--wait` (`upwatch`) adds 4 a dialog before the session, 5 a slow start,
+6 the pane closed or died first: the window was placed, and its session
+is not up.
 (The old header's "a real launch exits 3" was stale; nothing ever returned
 3 until the front door took it.)
 """
@@ -21,6 +24,9 @@ EXIT_OK = 0
 EXIT_LAUNCH_FAILED = 1
 EXIT_USAGE = 2
 EXIT_HELD = 3
+EXIT_DIALOG = 4
+EXIT_SLOW = 5
+EXIT_GONE = 6
 EXIT_INTERRUPTED = 130
 
 

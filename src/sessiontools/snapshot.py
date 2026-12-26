@@ -55,8 +55,8 @@ from sessiontools.listing import Row
 from sessiontools.window import Fullness
 
 #: Bumped whenever the snapshot's layout or a Row's fields change meaning.
-#: 2: Session.turn_ended_at, the third state.
-SCHEMA = 2
+#: 2: Session.turn_ended_at, the third state. 3: Row.address, Row.parent.
+SCHEMA = 3
 DEFAULT_MAX_AGE = 2.0
 #: How long a caller waits on another's computation before computing itself.
 LOCK_WAIT_S = 15.0
@@ -163,6 +163,7 @@ def row_to_wire(row: Row) -> dict:
     s["path"] = str(row.session.path) if row.session.path is not None else None
     return {"session": s, "repo": row.repo, "tmux_socket": row.tmux_socket,
             "tmux_pane": row.tmux_pane, "started": row.started,
+            "address": row.address, "parent": row.parent,
             "fullness": asdict(row.fullness) if row.fullness is not None else None}
 
 
@@ -179,7 +180,8 @@ def row_from_wire(data: Mapping[str, Any]) -> Row:
         raise ValueError("fullness fields differ")
     return Row(session=Session(**s), repo=str(data["repo"]),
                tmux_socket=data["tmux_socket"], tmux_pane=data["tmux_pane"],
-               started=data["started"], fullness=Fullness(**f) if f is not None else None)
+               started=data["started"], address=str(data["address"]),
+               parent=str(data["parent"]), fullness=Fullness(**f) if f is not None else None)
 
 
 # --- the file ---------------------------------------------------------------------

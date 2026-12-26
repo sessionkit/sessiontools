@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from start_support import launch_e2e
 
 from sessiontools import procs
@@ -71,6 +72,7 @@ def _respawned_launch(tmp_path: Path, *flags: str, before: tuple[str, ...] = ())
     return session, record, env
 
 
+@pytest.mark.needs_host
 def test_the_launch_claims_the_agents_seat_by_the_rule_session_list_reads(tmp_path):
     """The other half of the disagreement, and green on master: the front
     door wrote `holders/scout.json`, naming this launch's session. That
@@ -81,6 +83,7 @@ def test_the_launch_claims_the_agents_seat_by_the_rule_session_list_reads(tmp_pa
     assert claim.get("sessionId") == session.name
 
 
+@pytest.mark.needs_host
 def test_the_writer_never_sees_claude_code_agent(tmp_path):
     """Green on master, and it pins the measurement behind the fix: when the
     vendor starts, CLAUDE_CODE_AGENT is unset (the script unsets it), and
@@ -92,6 +95,7 @@ def test_the_writer_never_sees_claude_code_agent(tmp_path):
     assert "--agent" in argv and argv[argv.index("--agent") + 1] == AGENT
 
 
+@pytest.mark.needs_host
 def test_a_named_agents_own_launch_says_its_seat(tmp_path):
     """THE REPRO. The block, as the agent reads it at startup, names the
     seat the launch just claimed, the same seat `session list` shows."""
@@ -103,6 +107,7 @@ def test_a_named_agents_own_launch_says_its_seat(tmp_path):
 
 # ---------- the fix's edges ----------------------------------------------------------
 
+@pytest.mark.needs_host
 def test_a_spawners_n_launch_takes_no_claim_and_stays_none(tmp_path):
     """A `-n` launch passes no front door and writes no claim, so `session
     list` shows `-` and the block says none: the two still agree."""
@@ -112,6 +117,7 @@ def test_a_spawners_n_launch_takes_no_claim_and_stays_none(tmp_path):
     assert "- **Seat**: none (no seat)\n" in block, block
 
 
+@pytest.mark.needs_host
 def test_seat_typed_on_the_line_wins_over_the_claim(tmp_path):
     """`--seat` names the seat outright; the front-door claim does not
     override it."""

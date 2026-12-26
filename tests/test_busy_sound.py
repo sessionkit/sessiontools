@@ -182,6 +182,7 @@ def test_play_at_zero_starts_at_once_with_no_payload_settings_or_hook(rig):
     assert not (slot / "token").exists() and not (slot / "pgid").exists()
 
 
+@pytest.mark.needs_host
 def test_stop_kills_the_player_mid_sound(rig):
     slot = rig.slot("unread")
     busy.play(slot, rig.wav, 0, player=(str(rig.player),))
@@ -200,6 +201,7 @@ def test_a_second_play_on_an_armed_slot_returns_none(rig):
     assert busy.play(slot, rig.wav, 0) is None
 
 
+@pytest.mark.needs_host
 def test_two_slots_play_and_stop_independently(rig):
     a, b = rig.slot("a"), rig.slot("b")
     busy.play(a, rig.wav, 0, player=(str(rig.player),))
@@ -222,6 +224,7 @@ def test_stop_on_an_empty_or_missing_slot_is_false_and_quiet(rig, tmp_path):
     assert busy.stop(tmp_path / "no" / "such" / "slot") is False
 
 
+@pytest.mark.needs_host
 def test_a_sound_that_played_out_leaves_the_slot_armed_until_stop(rig):
     slot = rig.slot("unread")
     busy.play(slot, rig.wav, 0, player=(str(rig.short),))
@@ -467,6 +470,7 @@ def test_delay_zero_waits_for_silence(rig):
         assert len(misses) < 2, f"hushed {hush_after} s after READY, twice: " + "; ".join(misses)
 
 
+@pytest.mark.needs_host
 def test_the_mouth_starting_mid_sound_kills_the_player_with_no_replay(rig):
     slot = rig.slot("busy")
     busy.play(slot, rig.wav, 0, player=(str(rig.player),))
@@ -997,6 +1001,7 @@ def test_the_ancestor_walk_without_claude_is_none_and_bounded():
     assert busy.claude_ancestor(10, ps=lambda _pid: None) is None
 
 
+@pytest.mark.needs_host
 def test_the_ancestor_walk_reads_ps_basenames():
     me = busy._ps(os.getpid())
     assert me is not None and me[0] == os.getppid() and "/" not in me[1]
@@ -1004,6 +1009,7 @@ def test_the_ancestor_walk_reads_ps_basenames():
 
 # --- the batch trigger, in process -------------------------------------------------
 
+@pytest.mark.needs_host
 def test_arm_plays_the_settings_sound_after_its_delay_and_end_stops_it(rig, monkeypatch):
     rig.settings(delay=0.2)
     # The waiter inherits this process's env, so the fake `afplay` is found first.
@@ -1080,6 +1086,7 @@ def test_main_is_always_zero_and_silent(rig, capsys):
 
 # --- the shim, as hooks.json runs it ------------------------------------------------
 
+@pytest.mark.needs_host
 def test_the_shim_arms_returns_at_once_and_the_waiter_is_detached(rig):
     rig.settings(delay=5)
     t0 = time.monotonic()
@@ -1097,6 +1104,7 @@ def test_the_shim_arms_returns_at_once_and_the_waiter_is_detached(rig):
     assert until(lambda: gone(waiter))
 
 
+@pytest.mark.needs_host
 def test_through_the_shim_a_long_batch_plays_and_its_end_stops_the_sound(rig):
     rig.settings(delay=0.3)
     silent(rig.shim("arm"))
@@ -1118,6 +1126,7 @@ def test_through_the_shim_a_short_batch_makes_no_sound(rig):
 
 
 @pytest.mark.parametrize("event", ["Stop", "UserPromptSubmit", "SessionEnd"])
+@pytest.mark.needs_host
 def test_stop_and_user_prompt_submit_clear_an_interrupted_batch(rig, event):
     rig.settings(delay=0.2)
     silent(rig.shim("arm"))
@@ -1128,6 +1137,7 @@ def test_stop_and_user_prompt_submit_clear_an_interrupted_batch(rig, event):
     assert not (rig.busy / "token").exists() and not (rig.busy / "pgid").exists()
 
 
+@pytest.mark.needs_host
 def test_stops_verb_stop_clears_an_interrupted_batch_like_clear(rig):
     """Stop's verb is `stop` (ST-98, so the turn mark can tell it from
     UserPromptSubmit); to the sound it is `clear`."""
@@ -1140,6 +1150,7 @@ def test_stops_verb_stop_clears_an_interrupted_batch_like_clear(rig):
     assert not (rig.busy / "token").exists() and not (rig.busy / "pgid").exists()
 
 
+@pytest.mark.needs_host
 def test_with_the_turn_mark_on_the_sound_still_arms_and_ends(rig):
     """The mark reads the payload first when it must; the sound's python gets
     the same bytes."""
@@ -1524,6 +1535,7 @@ def test_landed_plays_without_auto_arm(rig, monkeypatch, auto_arm):
     assert (rig.slot("unread") / "token").exists()
 
 
+@pytest.mark.needs_host
 def test_given_stops_the_unread_sound_and_is_ignored_when_nothing_plays(rig, monkeypatch):
     env = seat(rig, monkeypatch)
     landed(rig)
@@ -1592,6 +1604,7 @@ def test_a_set_delay_is_honoured_and_given_inside_it_means_no_sound(rig, monkeyp
     assert pids(rig.mark) == []
 
 
+@pytest.mark.needs_host
 def test_the_speech_guard_applies_to_landed(rig, monkeypatch):
     env = seat(rig, monkeypatch)
     landed(rig)
@@ -1646,6 +1659,7 @@ def test_the_slots_are_busy_unread_finished():
     assert busy.SLOTS == ("busy", "unread", "finished")
 
 
+@pytest.mark.needs_host
 def test_through_the_shim_a_batch_end_stops_landed_and_a_subagents_end_does_not(rig, monkeypatch):
     env = seat(rig, monkeypatch)
     landed(rig)
@@ -1662,6 +1676,7 @@ def test_through_the_shim_a_batch_end_stops_landed_and_a_subagents_end_does_not(
 
 
 @pytest.mark.parametrize("event", ["UserPromptSubmit", "Stop", "SessionEnd"])
+@pytest.mark.needs_host
 def test_through_the_shim_clear_stops_landed(rig, monkeypatch, event):
     env = seat(rig, monkeypatch)
     landed(rig)
@@ -1781,8 +1796,11 @@ def test_hooks_json_wires_every_event_and_keeps_settle():
                                          f"{shim} end",
                                          '"${CLAUDE_PLUGIN_ROOT}/hooks/clock-hook"']
     assert commands("Stop") == [f"{shim} stop"]      # stop: clear, and sets the turn mark
-    for event in ("UserPromptSubmit", "SessionEnd"):
-        assert commands(event) == [f"{shim} clear"], event
+    assert commands("UserPromptSubmit") == [f"{shim} clear"]
+    # SessionEnd's second entry drops the pane's @address; the third sends the end atom.
+    assert commands("SessionEnd") == [f"{shim} clear",
+                                      '"${CLAUDE_PLUGIN_ROOT}/hooks/session-info" clear',
+                                      '"${CLAUDE_PLUGIN_ROOT}/hooks/session-info" end']
     for event in hooks.values():
         for e in event:
             for h in e["hooks"]:
@@ -1906,6 +1924,7 @@ def test_stop_run_mouth_non_zero_falls_back_to_afplay_once(st, code):
     assert st.afplay_calls() == [str(st.file)]
 
 
+@pytest.mark.needs_host
 def test_stop_run_mouth_timeout_is_killed_and_not_followed_by_afplay(st):
     st.mouth_does("exec sleep 30")
     began = time.monotonic()
@@ -1963,6 +1982,7 @@ def test_stop_play_detaches_the_child_and_it_queues_through_the_mouth(st):
     assert st.afplay_calls() == []
 
 
+@pytest.mark.needs_host
 def test_stop_play_returns_at_once_with_a_slow_mouth(st):
     st.mouth_does("exec sleep 30")
     began = time.monotonic()
@@ -2049,6 +2069,7 @@ def test_stop_sound_touches_only_its_own_slot(st, launches, on):
     assert made == (["busy"] if on else ["busy", "stop"])
 
 
+@pytest.mark.needs_host
 def test_stop_turn_stops_an_armed_busy_slot_and_still_plays(st, launches):
     st.settings()
     slot = st.rig.busy
@@ -2250,6 +2271,7 @@ def test_through_the_shim_an_on_seat_starts_python_every_stop(st):
         assert st.rig.python_runs() == n
 
 
+@pytest.mark.needs_host
 def test_through_the_shim_stop_still_stops_the_busy_sound_and_plays(st):
     """R7: an armed busy sound is stopped by Stop as before, and the stop
     sound still plays (it is not in the slots `clear` stops)."""

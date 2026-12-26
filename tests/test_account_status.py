@@ -506,6 +506,7 @@ class _Metrics(http.server.BaseHTTPRequestHandler):
         pass
 
 
+@pytest.mark.needs_localhost
 def test_the_real_fetcher_reads_a_local_exporter():
     server = http.server.HTTPServer(("127.0.0.1", 0), _Metrics)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -520,6 +521,7 @@ def test_the_real_fetcher_reads_a_local_exporter():
     assert [(w.window, w.percent) for w in usage.windows] == [("5h", 75.0), ("7d", 52.5)]
 
 
+@pytest.mark.needs_localhost
 def test_the_real_fetcher_on_a_closed_port_is_unavailable():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

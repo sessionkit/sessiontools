@@ -49,9 +49,10 @@ def test_partition_native_vendor_start_and_environment():
 
 
 def test_a_dropped_vendors_section_is_native_now():
-    """The port ships the claude row only: a `codex:` section is no vendor's
-    and so sits with the native keys, which the launcher never renders."""
-    assert af.partition_front_matter({"codex": {"x": 1}}).native == {"codex": {"x": 1}}
+    """The port ships the claude, pi and codex rows: a `gemini:` section is
+    no vendor's and so sits with the native keys, which the launcher never
+    renders."""
+    assert af.partition_front_matter({"gemini": {"x": 1}}).native == {"gemini": {"x": 1}}
 
 
 def test_empty_vendor_section_normalizes_to_mapping():
@@ -136,7 +137,7 @@ def test_start_first_message_file_over_is_parsed_and_validated():
 def test_only_the_claude_vendor_is_supported():
     assert af.parse_start({"vendor": "claude"}).vendor == "claude"
     with pytest.raises(ValueError) as excinfo:
-        af.parse_start({"vendor": "codex"})
+        af.parse_start({"vendor": "gemini"})
     assert "known: claude" in str(excinfo.value)
 
 
@@ -145,7 +146,7 @@ def test_a_vendor_that_is_not_a_string_is_the_same_refusal(vendor):
     """Not a TypeError from an unhashable `in VENDORS` (the old launcher's)."""
     with pytest.raises(ValueError) as excinfo:
         af.parse_start({"vendor": vendor})
-    assert "is not a supported vendor (known: claude)" in str(excinfo.value)
+    assert "is not a supported vendor (known: claude, codex, pi)" in str(excinfo.value)
 
 
 def test_agent_directory_expands_the_home_tilde(monkeypatch, tmp_path):

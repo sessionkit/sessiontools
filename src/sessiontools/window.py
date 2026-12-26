@@ -76,10 +76,12 @@ WINDOWS: dict[str, int] = {
     "claude-mythos-5-2": 1_000_000,  # catalog, cached 2026-11-03 (claude-api skill)
     "claude-opus-5": 1_000_000,
     "claude-opus-5-5": 1_000_000,
+    "claude-opus-5-6": 1_000_000,  # platform.claude.com models page, 2026-12-25
     "claude-opus-4-8": 1_000_000,
     "claude-opus-4-7": 1_000_000,
     "claude-opus-4-6": 1_000_000,
     "claude-sonnet-5-5": 1_000_000,
+    "claude-sonnet-5-6": 1_000_000,  # the same page, 2026-12-25
     "claude-sonnet-5": 1_000_000,
     "claude-sonnet-4-6": 1_000_000,
     "claude-haiku-5-5": 1_000_000,

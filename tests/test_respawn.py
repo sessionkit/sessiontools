@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from sessiontools import claude_code as cc
-from sessiontools import cli, procs, respawn, settings
+from sessiontools import cli, procs, respawn, settings, tmux
 from sessiontools.listing import Row
 from sessiontools.procs import Proc
 from sessiontools.start import pane as _pane
@@ -125,7 +125,9 @@ OTHER = "7a7a7a7a-0000-4000-8000-000000000030"
 
 
 @pytest.fixture
-def host(tmp_path):
+def host(tmp_path, monkeypatch):
+    # No pane has an @parent unless a test says so, and no tmux is asked.
+    monkeypatch.setattr(tmux, "pane_option", lambda socket, key: {})
     return Host(tmp_path)
 
 
@@ -435,6 +437,24 @@ def test_the_plan_touches_nothing(host, capsys):
     assert command.read_text() == before
 
 
+@pytest.mark.parametrize("options, handed", [({"%3": "x@h", "%7": "tess@h"}, "tess@h"),
+                                             ({"%3": "x@h"}, None), (None, None)],
+                         ids=["set", "unset", "no-answer"])
+def test_respawn_hands_the_pane_parent(tmp_path, monkeypatch, options, handed):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    asked = []
+    monkeypatch.setattr(tmux, "pane_option",
+                        lambda socket, key: asked.append((socket, key)) or options)
+    host = Host(tmp_path)
+    host.seat(SID, pane="%7", own=True)
+    argv = respawn.plan(host.world(), None).tmux_argv
+    assert asked == [("default", "@parent")]
+    values = [argv[i + 1] for i, word in enumerate(argv) if word == "-e"]
+    assert [v for v in values if v.startswith("SESSION_START_PARENT=")] == (
+        [f"SESSION_START_PARENT={handed}"] if handed else [])
+
+
 # ---------- §7 the model: one drift line (ruling 2) --------------------------------------------
 
 def test_a_typed_model_that_differs_from_the_live_one_is_one_drift_line(host, capsys):
@@ -492,6 +512,24 @@ def test_go_logs_then_sets_remain_on_exit_then_execs_tmux_on_the_own_pane(host, 
                                "remain-on-exit", "failed"]
     assert "VIRTUAL_ENV" not in env, "tmux runs under ST-285's host environ"
     assert "respawning %3 on default" in capsys.readouterr().err
+
+
+def test_a_socket_path_is_S_and_a_name_is_L(host, tmp_path, monkeypatch):
+    for name in ("HOME", "TMPDIR"):
+        monkeypatch.setenv(name, str(tmp_path))
+        host.env[name] = str(tmp_path)
+    shared = "/nowhere/realm/kin"
+    for socket, flag in ((shared, "-S"), ("work", "-L")):
+        argv = respawn.respawn_argv(socket, "%3", "/w", "session start", {})
+        assert argv[:4] == ["tmux", flag, socket, "respawn-pane"]
+    # --go's own two calls, and the exec, on a shared server
+    host.seat(SID, own=True, socket=shared)
+    host.env["TMUX"] = f"{shared},4242,0"
+    host.panes[None] = host.panes[shared]      # no -L name: asked as the ambient server
+    assert host.run("--go") == 0
+    assert [run[:4] for run in host.runs] == [["tmux", "-S", shared, "set-option"],
+                                             ["tmux", "-S", shared, "display-message"]]
+    assert host.execs[0][1][1:4] == ["-S", shared, "respawn-pane"]
 
 
 def test_the_log_line_is_reaps_shape_and_the_file_is_0600(host):

@@ -36,6 +36,22 @@ children` (the harness says busy, but the turn is over and a background
 agent runs) or `idle`. A column after STATUS and a `state` JSON key; STATUS
 and `status` keep the harness's own word, as callers read it.
 
+HAND is what the seat has said of its own work, in our words: `up` (it
+raised its hand), `finished`, `settled` (parked clean) or `parked` (parked,
+not clean), else `-`; never `waiting`. The column after STATUS, before
+STATE, and the `hand` and `hand_why` JSON keys after `state` (null when
+none). `up` and `finished` come from `<session dir>/hand.json`
+(`{"v":1,"word":...,"why":TEXT|null,"at":EPOCH}`), `settled` and `parked`
+from the seat's `park.json`; `up` stands whatever else is true, and of the
+others the newer stands only while no turn has started since its time. Read
+at render time (`hands`), as SEAT is: the snapshot carries no hand.
+
+EMAIL is the address the session was launched with, `-` when none or when
+its local part is the session's own id (SHORT says it): the column after
+SEAT, as wide as its longest cell (5 to 40, a longer one cut with `…`), and the `address` and `parent` JSON keys (null when
+none), both read from the session's launch record, `settings/session.json`
+in its session dir.
+
 NOT PORTED YET, and said so rather than faked: the per-session /recap
 sub-line. Its JSON key is present and null (null is "not known", never
 zero). `--no-recap` is accepted, so no caller breaks.
@@ -44,6 +60,7 @@ zero). `--no-recap` is accepted, so no caller breaks.
 from __future__ import annotations
 
 import json
+import math
 import os
 import stat
 import time
@@ -58,6 +75,12 @@ from sessiontools.claude_code import Session, live
 from sessiontools.window import Fullness
 
 NOT_PORTED_KEYS = ("recap",)
+#: The EMAIL column's widest: a longer address is cut and ends in `…`.
+EMAIL_MAX = 40
+#: The seat's own word on its work, in its session dir.
+HAND_FILE = "hand.json"
+HAND_WORDS = ("up", "finished", "settled", "parked")
+NO_HAND: tuple[str | None, str | None] = (None, None)
 
 
 @cache
@@ -139,6 +162,8 @@ class Row:
     tmux_pane: str | None
     started: float | None       # the process's start, epoch seconds
     fullness: Fullness | None = None  # None until with_context(): not asked
+    address: str = ""           # the launch record's; "" when none
+    parent: str = ""
 
     @property
     def short(self) -> str:
@@ -158,7 +183,8 @@ class Row:
         while busy.)"""
         return max(0, int(now - self.session.since))
 
-    def to_dict(self, now: float, seat: str | None = None) -> dict:
+    def to_dict(self, now: float, seat: str | None = None,
+                hand: tuple[str | None, str | None] = NO_HAND) -> dict:
         s = self.session
         row = {
             "session_id": s.id,
@@ -166,9 +192,13 @@ class Row:
             "pid": s.pid,
             "name": self.name,
             "seat": seat,
+            "address": self.address or None,
+            "parent": self.parent or None,
             "agent": s.agent,
             "status": s.raw_status,
             "state": s.state,
+            "hand": hand[0],
+            "hand_why": hand[1],
             "repo": self.repo,
             "project": self.repo,          # deprecated alias of repo; callers still read it
             "cwd": s.cwd,
@@ -183,6 +213,22 @@ class Row:
         return row
 
 
+def _launch_record(sid: str, env) -> tuple[str, str]:
+    """(address, parent) from SID's `settings/session.json`; "" for a key
+    that is missing or not a string, both "" when the file cannot be read.
+    It never costs the listing."""
+    # Lazy, as in snapshot: only a listing with sessions needs settings.
+    from sessiontools import settings
+    try:
+        path = settings.session_dir(sid, env) / "settings" / "session.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        found = [record.get(key) for key in ("address", "parent")]
+    except Exception:  # noqa: BLE001 - a bad record never costs the listing
+        return "", ""
+    address, parent = (v if isinstance(v, str) else "" for v in found)
+    return address, parent
+
+
 def rows(env: dict[str, str] | None = None) -> list[Row]:
     """Every live session as a Row, newest status first."""
     table = _procs.table()
@@ -191,7 +237,9 @@ def rows(env: dict[str, str] | None = None) -> list[Row]:
     for s in live(env, procs=table):
         where = _tmux.locate(s.pid, table, index)
         proc = table.get(s.pid) if s.pid is not None else None
+        address, parent = _launch_record(s.id, env)
         found.append(Row(session=s, repo=repo_name(s.cwd or ""),
+                         address=address, parent=parent,
                          tmux_socket=where[0] if where else None,
                          tmux_pane=where[1] if where else None,
                          started=proc.started if proc else None))
@@ -252,6 +300,57 @@ def seats(found: list[Row], env: dict[str, str] | None = None) -> dict[str, str]
     return named
 
 
+def read_hand(sid: str, env=None) -> tuple[str, str | None, float] | None:
+    """(word, why, at) from SID's `hand.json`, else None: only `v` 1, a
+    word `up` or `finished`, a why that is a string or null and an `at` that
+    is a finite number (a bool is not). Never raises."""
+    from sessiontools import settings
+    try:
+        data = json.loads((settings.session_dir(sid, env) / HAND_FILE).read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("v") != 1 or isinstance(data.get("v"), bool):
+            return None
+        word, why, at = data.get("word"), data.get("why"), data.get("at")
+        if word not in ("up", "finished") or not (why is None or isinstance(why, str)):
+            return None
+        if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
+            return None
+        return word, why, float(at)
+    except Exception:  # noqa: BLE001 - a bad hand file is no hand
+        return None
+
+
+def hand_of(row: Row, env=None) -> tuple[str | None, str | None]:
+    """ROW's (hand word, why). `up` stands whatever else is true; else the
+    newer of `finished` (hand.json) and the park (`settled` when clean, else
+    `parked`) stands while no turn has started since its time. The
+    transcript's tail is read, only when there is a candidate. Never raises."""
+    try:
+        from sessiontools import park
+        sid = row.session.id
+        hand = read_hand(sid, env)
+        if hand is not None and hand[0] == "up":
+            return "up", hand[1]
+        candidates = []
+        if hand is not None:
+            candidates.append((hand[2], "finished", hand[1]))
+        record, _ = park.read(park.record_path(sid, env), sid)
+        if record is not None:
+            candidates.append((record.parked_at, "settled" if record.clean else "parked", None))
+        if not candidates:
+            return NO_HAND
+        at, word, why = max(candidates, key=lambda c: c[0])
+        if park.read_turn_after(sid, row.session.cwd, at, env) is not False:
+            return NO_HAND  # a turn since, or no transcript: read as worked
+        return word, why
+    except Exception:  # noqa: BLE001 - a hand never costs the listing
+        return NO_HAND
+
+
+def hands(found: list[Row], env=None) -> dict[str, tuple[str | None, str | None]]:
+    """session id -> (hand word, why) for each row."""
+    return {r.session.id: hand_of(r, env) for r in found}
+
+
 def _claimed_row(claim: dict, found: list[Row], pane_of) -> Row | None:
     """The listed row CLAIM names: by session id when it records one (and
     only by it), else by pid, else by pane."""
@@ -295,20 +394,36 @@ def match_id_first(found: list[Row], query: str) -> Row | None:
     return next((r for r in found if r.session.id.lower().startswith(q)), None) or match(found, query)
 
 
+def _email_cell(row: Row) -> str:
+    """The address, cut to EMAIL_MAX; `-` for none, and for SID@host."""
+    address = row.address
+    if not address or address.partition("@")[0].startswith(row.short):
+        return "-"
+    return address if len(address) <= EMAIL_MAX else address[:EMAIL_MAX - 1] + "…"
+
+
 def render_table(found: list[Row], now: float | None = None,
-                 seat_of: dict[str, str] | None = None) -> str:
-    """The table; SEAT_OF is `seats(found)` unless given."""
+                 seat_of: dict[str, str] | None = None,
+                 hand_of_row: dict[str, tuple[str | None, str | None]] | None = None) -> str:
+    """The table; SEAT_OF is `seats(found)` and HAND_OF_ROW `hands(found)`
+    unless given."""
     if not found:
         return "No running sessions found."
     now = time.time() if now is None else now
     seat_of = seats(found) if seat_of is None else seat_of
-    header = (f"{'SHORT':10} {'NAME':28} {'SEAT':10} {'STATUS':8} {'STATE':18} {'REPO':16} "
+    hand_of_row = hands(found) if hand_of_row is None else hand_of_row
+    emails = [_email_cell(r) for r in found]
+    width = max(len("EMAIL"), *map(len, emails))
+    header = (f"{'SHORT':10} {'NAME':28} {'SEAT':10} {'EMAIL':{width}} "
+              f"{'STATUS':8} {'HAND':8} {'STATE':18} {'REPO':16} "
               f"{'PANE':6} {'RUNTIME':>8} {'IDLE':>8} {'CONTEXT':>7}")
     lines = [header, "-" * len(header)]
-    for r in found:
+    for r, email in zip(found, emails):
         seat = seat_of.get(r.session.id) or "-"
+        hand = hand_of_row.get(r.session.id, NO_HAND)[0] or "-"
         lines.append(f"{r.short:10} {r.name[:28]:28} {seat[:10]:10} "
-                     f"{(r.session.raw_status or '-'):8} "
+                     f"{email:{width}} "
+                     f"{(r.session.raw_status or '-'):8} {hand[:8]:8} "
                      f"{r.session.state:18} {r.repo[:16]:16} {(r.tmux_pane or '-'):6} "
                      f"{fmt_duration(r.runtime_s(now)):>8} {fmt_duration(r.idle_s(now)):>8} "
                      f"{_window.cell(r.fullness or _window.UNKNOWN):>7}")
@@ -316,8 +431,13 @@ def render_table(found: list[Row], now: float | None = None,
 
 
 def render_json(found: list[Row], now: float | None = None,
-                seat_of: dict[str, str] | None = None) -> str:
-    """The rows as JSON; SEAT_OF is `seats(found)` unless given."""
+                seat_of: dict[str, str] | None = None,
+                hand_of_row: dict[str, tuple[str | None, str | None]] | None = None) -> str:
+    """The rows as JSON; SEAT_OF is `seats(found)` and HAND_OF_ROW
+    `hands(found)` unless given."""
     now = time.time() if now is None else now
     seat_of = seats(found) if seat_of is None else seat_of
-    return json.dumps([r.to_dict(now, seat_of.get(r.session.id)) for r in found], indent=2)
+    hand_of_row = hands(found) if hand_of_row is None else hand_of_row
+    return json.dumps([r.to_dict(now, seat_of.get(r.session.id),
+                                 hand_of_row.get(r.session.id, NO_HAND)) for r in found],
+                      indent=2)

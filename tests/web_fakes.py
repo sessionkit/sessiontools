@@ -9,12 +9,13 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import textwrap
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+
+from _shorttmp import short_tmp
 
 #: The descriptor every fake Talk gives, by either transport.
 TALK = {"name": "talk", "title": "Talk", "package": "sessionvoice",
@@ -22,10 +23,11 @@ TALK = {"name": "talk", "title": "Talk", "package": "sessionvoice",
 
 
 @contextmanager
-def short_dir(prefix: str = "st-web-") -> Iterator[Path]:
-    """A 0700 dir under /tmp, short enough for sun_path (the conftest does
-    the same for tmux's sockets), removed after."""
-    d = Path(tempfile.mkdtemp(prefix=prefix, dir="/tmp"))
+def short_dir(prefix: str = "st-web-", tail: str | None = None) -> Iterator[Path]:
+    """A 0700 dir from short_tmp, short enough for sun_path (the conftest does
+    the same for tmux's sockets), removed after. TAIL is the longest socket
+    path the caller puts under it, when that is over short_tmp's default."""
+    d = Path(short_tmp(prefix, tail) if tail else short_tmp(prefix))
     try:
         os.chmod(d, 0o700)
         yield d

@@ -27,10 +27,13 @@ import time
 from pathlib import Path
 
 import pytest
+import settings_support
+from _shorttmp import short_tmp
 
-from sessiontools import pane_state, procs, turn
+from sessiontools import pane_state, procs, tmux, turn
 
-pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
+pytestmark = [pytest.mark.needs_host,
+              pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")]
 
 BOUND = 2.0          # the criterion: BUSY / FREE within 2 s
 
@@ -266,3 +269,42 @@ def test_a_quiet_minute_costs_no_tmux_run_and_only_the_safety_ps(server):
     assert quiet == (60, 2, 0)                      # the reads at 30 s and 60 s; no tmux at all
     assert server.state(pane) is None               # and the stop unset it
     assert out.getvalue().strip().startswith("ticks=61 ps=3 tmux=4 ")
+
+
+def test_another_accounts_server_keeps_its_pane_state(monkeypatch, tmp_path):
+    """A server in the shared realm dir that another uid owns: seed, one tick
+    and `show` leave it alone."""
+    home = tmp_path / "home"
+    home.mkdir()
+    # short: a socket path is capped near 104 bytes, so not under tmp_path
+    folder = Path(short_tmp("st-own-"))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("TMPDIR", str(folder))
+    realm = folder / "realm"
+    realm.mkdir()
+    settings_support.write_session_settings(home, {"tmux": {"realm-dir": str(realm)}})
+    shared = str(realm / "kin")
+
+    def ok(*arguments: str) -> str:
+        done = tmux.run(list(arguments), shared, timeout=10)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    try:
+        pane = ok("-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "sleep 60")
+        ok("set-option", "-p", "-t", pane, pane_state.STATE_KEY, "FREE")
+        assert shared in tmux.sockets()
+        monkeypatch.setattr(tmux, "socket_uid", lambda path: os.getuid() + 1)
+
+        publisher = pane_state.Publisher(ps=dict)
+        publisher.seed()
+        publisher.tick()
+        assert ok("show-options", "-p", "-t", pane, "-v", pane_state.STATE_KEY) == "FREE"
+
+        read: list[str] = []
+        pane_state.show(ps=dict, panes=lambda socket: {},
+                        read_option=lambda socket, key: read.append(socket))
+        assert shared not in read
+    finally:
+        tmux.run(["kill-server"], shared, timeout=10)
+        shutil.rmtree(folder, ignore_errors=True)

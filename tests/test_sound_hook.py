@@ -177,6 +177,7 @@ def test_the_sender_home_rule():
         "/s/bin/sound-event")
 
 
+@pytest.mark.needs_localhost
 def test_send_arrives_and_a_dead_port_never_raises(fake):
     assert engine_client.send("arm", SID, 12.5, to_port=fake.port) is True
     assert fake.drain() == [engine_client.encode("arm", SID, 12.5)]
@@ -246,6 +247,7 @@ def run_sender(sender_bin, port, *args, payload: str | None = None) -> None:
 
 
 @pytest.mark.parametrize("name", list(CORPUS))
+@pytest.mark.needs_localhost
 def test_the_senders_subagent_check_is_pythons(sender_bin, fake, name):
     payload = CORPUS[name]
     run_sender(sender_bin, fake.port, "--hook", "arm", SID, payload=json.dumps(payload))
@@ -256,6 +258,7 @@ def test_the_senders_subagent_check_is_pythons(sender_bin, fake, name):
 
 
 @pytest.mark.parametrize("name", list(RAW_CORPUS))
+@pytest.mark.needs_localhost
 def test_the_senders_subagent_check_on_raw_json(sender_bin, fake, name):
     text, truthy = RAW_CORPUS[name]
     assert bool(json.loads(text).get("agent_id")) is truthy      # the corpus is right
@@ -268,17 +271,20 @@ def test_the_senders_subagent_check_on_raw_json(sender_bin, fake, name):
     ("[1]", False), ("not json", False), ('{"a": 1', False), ('{"a": "x}', False),
     ('{"a": 1} {"b": 2}', False), ("}", False),
 ])
+@pytest.mark.needs_localhost
 def test_a_payload_that_is_not_one_object_sends_what_python_would(sender_bin, fake, payload, sent):
     run_sender(sender_bin, fake.port, "--hook", "arm", SID, payload=payload)
     assert bool(fake.drain()) == sent
 
 
+@pytest.mark.needs_localhost
 def test_without_hook_the_sender_reads_no_stdin_and_sends(sender_bin, fake):
     run_sender(sender_bin, fake.port, "stop", SID, payload=json.dumps({"agent_id": "a0c2"}))
     (data,) = fake.drain()
     assert decode(data)[:2] == ("stop", SID)
 
 
+@pytest.mark.needs_localhost
 def test_the_senders_datagram_is_pythons_encoding_76_bytes(sender_bin, fake):
     before = time.time()
     run_sender(sender_bin, fake.port, "--hook", "arm", SID, payload="{}")
@@ -290,6 +296,7 @@ def test_the_senders_datagram_is_pythons_encoding_76_bytes(sender_bin, fake):
     assert data == engine_client.encode("arm", SID, t)
 
 
+@pytest.mark.needs_localhost
 def test_the_sender_reads_the_port_env(sender_bin, fake):
     r = subprocess.run([str(sender_bin), "clear", SID], capture_output=True, timeout=30, check=False,
                        env={"SESSIONTOOLS_SOUND_PORT": str(fake.port), "PATH": "/usr/bin:/bin"})
@@ -301,6 +308,7 @@ def test_the_sender_reads_the_port_env(sender_bin, fake):
                                   ["arm", "a/b"], ["arm", ".."], ["arm", "x" * 300],
                                   ["--port", "0", "arm", SID], ["--port", "x", "arm", SID],
                                   ["--port"]])
+@pytest.mark.needs_localhost
 def test_bad_arguments_send_nothing_exit_0_and_say_nothing(sender_bin, fake, argv):
     r = subprocess.run([str(sender_bin), *argv], capture_output=True, timeout=30, check=False,
                        env={"SESSIONTOOLS_SOUND_PORT": str(fake.port), "PATH": "/usr/bin:/bin"})
@@ -308,6 +316,7 @@ def test_bad_arguments_send_nothing_exit_0_and_say_nothing(sender_bin, fake, arg
     assert fake.drain() == []
 
 
+@pytest.mark.needs_localhost
 def test_nothing_listening_is_exit_0_and_silent(sender_bin):
     port = dead_port()
     for _ in range(3):
@@ -439,6 +448,7 @@ def shim_rig(tmp_path, monkeypatch, fake, sender_bin):
 
 @pytest.mark.parametrize("value,player", [(None, "afplay"), ("afplay", "afplay"),
                                           ("engine", "engine")])
+@pytest.mark.needs_localhost
 def test_the_player_key(rig, value, player):
     rig.settings(player=value)
     sound = busy.config(SID)
@@ -446,6 +456,7 @@ def test_the_player_key(rig, value, player):
 
 
 @pytest.mark.parametrize("value", ["Engine", "AFPLAY", "mouth", "", 5, True, None, ["engine"]])
+@pytest.mark.needs_localhost
 def test_any_other_player_is_silent_in_every_mode(rig, value):
     path = rig.settings()
     doc = json.loads(path.read_text())
@@ -454,12 +465,14 @@ def test_any_other_player_is_silent_in_every_mode(rig, value):
     assert busy.config(SID) is None
 
 
+@pytest.mark.needs_localhost
 def test_unset_player_is_todays_sound_exactly(rig):
     rig.settings(player=None)
     wav = rig.wav
     assert busy.config(SID) == busy.Sound(file=wav, delay=8.0, auto_arm=True)
 
 
+@pytest.mark.needs_localhost
 def test_the_engine_arm_writes_the_record_and_sends_arm(rig, fake):
     rig.settings(delay=2.5)
     before = time.time()
@@ -479,6 +492,7 @@ def test_the_engine_arm_writes_the_record_and_sends_arm(rig, fake):
     assert rig.players() == [], "the engine path started afplay"
 
 
+@pytest.mark.needs_localhost
 def test_the_engine_arm_unlinks_every_other_record(rig, fake):
     rig.settings()
     rig.busy.mkdir(parents=True)
@@ -491,6 +505,7 @@ def test_the_engine_arm_unlinks_every_other_record(rig, fake):
     assert keep.exists(), "only engine.<digits> is a record"
 
 
+@pytest.mark.needs_localhost
 def test_a_subagents_arm_writes_and_sends_nothing(rig, fake):
     rig.settings()
     assert busy.arm({"session_id": SID, "agent_id": "a0c2"}, rig.env()) is None
@@ -498,6 +513,7 @@ def test_a_subagents_arm_writes_and_sends_nothing(rig, fake):
     assert fake.drain() == []
 
 
+@pytest.mark.needs_localhost
 def test_not_installed_writes_the_record_and_sends_nothing(rig, fake):
     rig.settings()
     env = rig.env(SESSIONTOOLS_SOUND_HOME=str(rig.root / "nowhere"))
@@ -506,6 +522,7 @@ def test_not_installed_writes_the_record_and_sends_nothing(rig, fake):
     assert fake.drain() == []
 
 
+@pytest.mark.needs_localhost
 def test_no_claude_pid_means_no_record_and_no_sound(rig, fake, monkeypatch):
     rig.settings()
     monkeypatch.setattr(busy, "claude_pid", lambda env: None)
@@ -514,6 +531,7 @@ def test_no_claude_pid_means_no_record_and_no_sound(rig, fake, monkeypatch):
     assert fake.drain() == []
 
 
+@pytest.mark.needs_localhost
 def test_switching_to_afplay_unlinks_the_record_tells_the_engine_and_plays(rig, fake):
     rig.settings(delay=0.1)
     busy.arm({"session_id": SID}, rig.env())
@@ -529,6 +547,7 @@ def test_switching_to_afplay_unlinks_the_record_tells_the_engine_and_plays(rig, 
     assert rig.players(), "afplay never started after the switch"
 
 
+@pytest.mark.needs_localhost
 def test_switching_off_unlinks_the_record_and_tells_the_engine(rig, fake):
     rig.settings()
     busy.arm({"session_id": SID}, rig.env())
@@ -539,6 +558,7 @@ def test_switching_off_unlinks_the_record_and_tells_the_engine(rig, fake):
     assert [decode(d)[0] for d in fake.drain()] == ["clear"]
 
 
+@pytest.mark.needs_localhost
 def test_an_afplay_seat_with_no_records_sends_nothing(rig, fake):
     rig.settings(player="afplay", delay=30)
     assert busy.arm({"session_id": SID}, rig.env()) not in (None, busy.ENGINE)
@@ -551,6 +571,7 @@ def events(fake) -> list[tuple[str, str]]:
     return [decode(d)[:2] for d in fake.drain()]
 
 
+@pytest.mark.needs_localhost
 def test_after_the_first_arm_the_engine_path_starts_no_python(shim_rig, fake):
     """The fast path: python once (it writes the record and sends arm), then
     every arm, end, stop and clear is the shim plus the native sender."""
@@ -569,6 +590,7 @@ def test_after_the_first_arm_the_engine_path_starts_no_python(shim_rig, fake):
     assert shim_rig.players() == []
 
 
+@pytest.mark.needs_localhost
 def test_an_engine_seat_with_a_stop_sound_plays_it_and_the_record_survives(shim_rig, fake):
     """ST-236 (design Test 11): on an engine seat the stop sound plays through
     the mouth at Stop, the stop path never touches `sounds/busy/` (the engine's
@@ -601,6 +623,7 @@ def test_an_engine_seat_with_a_stop_sound_plays_it_and_the_record_survives(shim_
     assert shim_rig.players() == []                       # no afplay
 
 
+@pytest.mark.needs_localhost
 def test_the_shim_sends_the_exact_76_byte_datagram(shim_rig, fake):
     shim_rig.settings()
     shim_rig.shim("arm")
@@ -614,6 +637,7 @@ def test_the_shim_sends_the_exact_76_byte_datagram(shim_rig, fake):
     assert data == engine_client.encode("arm", SID, t)
 
 
+@pytest.mark.needs_localhost
 def test_through_the_shim_a_subagents_arm_and_end_are_not_sent_but_stop_and_clear_are(
         shim_rig, fake):
     shim_rig.settings()
@@ -629,6 +653,7 @@ def test_through_the_shim_a_subagents_arm_and_end_are_not_sent_but_stop_and_clea
     assert shim_rig.python_runs() == 1
 
 
+@pytest.mark.needs_localhost
 def test_turn_mark_on_and_present_a_subagents_arm_is_still_not_sent(shim_rig, fake):
     """design-001 review, finding 1: with the mark on and present, the shim
     has read stdin into $payload; the sender must get THAT copy, or it reads
@@ -646,6 +671,7 @@ def test_turn_mark_on_and_present_a_subagents_arm_is_still_not_sent(shim_rig, fa
     assert not mark.exists()
 
 
+@pytest.mark.needs_localhost
 def test_turn_mark_on_stop_still_sets_the_mark_and_sends_stop(shim_rig, fake):
     shim_rig.settings()
     shim_rig.shim("arm")
@@ -656,6 +682,7 @@ def test_turn_mark_on_stop_still_sets_the_mark_and_sends_stop(shim_rig, fake):
 
 
 @pytest.mark.parametrize("parent_is_init", [False, True], ids=["any-parent", "parent-pid-1"])
+@pytest.mark.needs_localhost
 def test_a_resumed_seat_a_new_claude_pid_re_resolves_its_own_record(shim_rig, fake, live_pid,
                                                                      monkeypatch, parent_is_init):
     # parent-pid-1: an orphaned run, whose parent is pid 1, a pid no seat may hold.
@@ -673,6 +700,7 @@ def test_a_resumed_seat_a_new_claude_pid_re_resolves_its_own_record(shim_rig, fa
     assert [e for e, _ in events(fake)] == ["arm", "arm", "arm"]
 
 
+@pytest.mark.needs_localhost
 def test_a_session_layer_newer_than_the_record_re_resolves(shim_rig, fake):
     path = shim_rig.settings()
     shim_rig.shim("arm")
@@ -682,6 +710,7 @@ def test_a_session_layer_newer_than_the_record_re_resolves(shim_rig, fake):
     assert shim_rig.python_runs() == 2
 
 
+@pytest.mark.needs_localhost
 def test_switching_to_afplay_mid_session_through_the_shim(shim_rig, fake):
     path = shim_rig.settings()
     shim_rig.shim("arm")
@@ -698,6 +727,7 @@ def test_switching_to_afplay_mid_session_through_the_shim(shim_rig, fake):
     assert fake.drain() == [] and not (shim_rig.busy / "token").exists()
 
 
+@pytest.mark.needs_localhost
 def test_a_stale_record_beside_an_armed_afplay_slot_end_reaches_both(shim_rig, fake):
     """`end` must go to the sender AND to python: the shim keeps one copy of
     stdin. A subagent's end goes to neither."""
@@ -712,6 +742,7 @@ def test_a_stale_record_beside_an_armed_afplay_slot_end_reaches_both(shim_rig, f
     assert not (shim_rig.busy / "token").exists(), "python never got the payload"
 
 
+@pytest.mark.needs_localhost
 def test_without_claude_pid_stop_and_clear_glob_for_a_record(shim_rig, fake):
     """No arm came first (the record is written by hand), so the first Stop
     starts python once to stamp the stop sound's `off` (it has no stamp yet);
@@ -730,6 +761,7 @@ def test_without_claude_pid_stop_and_clear_glob_for_a_record(shim_rig, fake):
     assert busy.records(shim_rig.busy) != []
 
 
+@pytest.mark.needs_localhost
 def test_with_claude_pid_a_record_for_another_pid_is_not_this_seats(shim_rig, fake):
     shim_rig.busy.mkdir(parents=True)
     shim_rig.record(424242).write_text("{}")
@@ -737,6 +769,7 @@ def test_with_claude_pid_a_record_for_another_pid_is_not_this_seats(shim_rig, fa
     assert fake.drain() == [] and shim_rig.python_runs() == 0
 
 
+@pytest.mark.needs_localhost
 def test_engine_not_installed_the_hook_exits_0_silent_and_sends_nothing(shim_rig, fake):
     """Fail silent (README success criterion): no sender, then nothing is
     sent, ever; the record still keeps python off the fast path."""
@@ -750,6 +783,7 @@ def test_engine_not_installed_the_hook_exits_0_silent_and_sends_nothing(shim_rig
 
 
 @pytest.mark.parametrize("layout", ["old-only", "fresh", "migrated"])
+@pytest.mark.needs_localhost
 def test_the_hooks_sender_is_where_sound_home_says(shim_rig, fake, layout):
     """ST-266 do-003 (the decompose review's busy-sound rule): with no
     SESSIONTOOLS_SOUND_HOME, the engine is installed wherever sound.home()
@@ -778,6 +812,7 @@ def test_the_hooks_sender_is_where_sound_home_says(shim_rig, fake, layout):
     assert shim_rig.python_runs() == 1
 
 
+@pytest.mark.needs_localhost
 def test_nothing_listening_the_hook_exits_0_silent(shim_rig):
     shim_rig.settings()
     port = {"SESSIONTOOLS_SOUND_PORT": str(dead_port())}
@@ -787,6 +822,7 @@ def test_nothing_listening_the_hook_exits_0_silent(shim_rig):
     assert time.monotonic() - t0 < 20
 
 
+@pytest.mark.needs_localhost
 def test_a_seat_without_the_key_is_unchanged_no_record_no_datagram(shim_rig, fake):
     shim_rig.settings(player=None, delay=30)
     shim_rig.shim("arm")
@@ -837,6 +873,7 @@ class NullEngine:
         self.proc.wait(timeout=10)
 
 
+@pytest.mark.needs_localhost
 def test_python_send_and_the_sender_both_drive_the_do_001_engine(engine_bin, sender_bin, rig):
     rig.settings(delay=0)
     busy.write_record(rig.busy, busy.config(SID), os.getpid(), time.time())
@@ -902,6 +939,7 @@ def tripped(log: Path) -> list[str]:
         return []
 
 
+@pytest.mark.needs_localhost
 def test_the_engine_fast_path_runs_no_external_command(shim_rig, fake):
     """do-005 measured `src=$(dirname "$0")/../src` forking dirname on EVERY
     hook call (+3.15 ms). After the first arm, the engine's arm, end, stop
@@ -918,6 +956,7 @@ def test_the_engine_fast_path_runs_no_external_command(shim_rig, fake):
     assert shim_rig.python_runs() == 1
 
 
+@pytest.mark.needs_localhost
 def test_the_stat_fast_paths_run_no_external_command(shim_rig, fake):
     """The same for the shim's other fast paths: busy switched off, an arm
     with its token in place, and an end or clear with nothing armed."""
@@ -933,6 +972,7 @@ def test_the_stat_fast_paths_run_no_external_command(shim_rig, fake):
     assert fake.drain() == [] and shim_rig.python_runs() == 0
 
 
+@pytest.mark.needs_localhost
 def test_the_shim_finds_src_when_run_by_a_bare_name(shim_rig, fake):
     """`sh busy-sound` from hooks/ gives "$0" with no slash. dirname said "."
     there, and the builtin form must too, or python cannot import src/ and the

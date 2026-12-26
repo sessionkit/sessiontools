@@ -300,6 +300,7 @@ cat "$SESSIONS_DIR/$CLAUDE_SESSION_ID/identity.md" > "%(dir)s/identity-before-ve
 """
 
 
+@pytest.mark.needs_host
 def test_a_live_launch_writes_the_block_before_the_vendor_starts(tmp_path):
     sessions = tmp_path / "minted"
     result, record, _work = launch_e2e(

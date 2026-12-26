@@ -38,7 +38,10 @@ FOLD_LINES, FOLD_TOKENS = 40, 400
 #: why. A held verb appears nowhere in the skill. Striking an entry is the
 #: one-line follow-up when its question is ruled, with the skill line added.
 HELD = {"ledger": "ST-26 OQ3: teaching agents the verb waits on the maintainer",
-        "commands": "ST-320: built on a branch at Mike's word; whether agents are taught it "
+        "card": "the session card: "
+                "whether agents are taught it waits on the maintainer, and the skill is at "
+                "its 400-token cap",
+        "commands": "ST-320: built on a branch at Luke's word; whether agents are taught it "
                     "waits on the maintainer, and the skill is at its 400-token cap",
         "account": "ST-26 OQ3: the skill is at its 400-token cap; the line waits on the maintainer",
         "reap": "ST-146: a verb that closes seats; whether agents are taught it is the "
@@ -59,6 +62,8 @@ HELD = {"ledger": "ST-26 OQ3: teaching agents the verb waits on the maintainer",
                    "400-token cap",
         "path": "a path query for scripts and the kit's other packages (ST-266), not an "
                 "agent's verb; the skill is at its 400-token cap",
+        "maintainer": "what atom's hook files run, and a host's install, not an agent's "
+                      "verb; the skill is at its 400-token cap (its line measured 417)",
         "web": "PROPOSED (kit-web-shell, ST-249): a spike, and a human's login, not an "
                "agent's verb"}
 

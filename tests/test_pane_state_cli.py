@@ -43,7 +43,7 @@ class FakeHost:
         self.free = self.seat(201, "%2")
         self.loose = self.seat(301, None)
         monkeypatch.setattr(procs, "table", lambda commands=False: dict(self.table))
-        monkeypatch.setattr(tmux, "sockets", lambda: ["s"])
+        monkeypatch.setattr(tmux, "sockets", lambda env=None: ["s"])
         monkeypatch.setattr(tmux, "run", self.run)
 
     def seat(self, pid: int, pane: str | None, work: str | None = None) -> int:

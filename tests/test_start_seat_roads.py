@@ -23,7 +23,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -51,18 +50,11 @@ from sessiontools.start.identity import BIRTH_SETTINGS
 from sessiontools.start.placement import TmuxPlacement
 from sessiontools.start.plan import assemble
 
-on_macos = pytest.mark.skipif(sys.platform != "darwin",
-                              reason="the default seat is macOS-only until sessionmail SM-932")
 REFUSE = "is already held by"
 NAMED_NO_BOX = (f"this session is {SEAT}: box {SEAT} is missing, {HEAR}; "
                 f"repair: message setup --box {SEAT}")
 HOLDS_NO_BOX = (f"this session is {SEAT} and holds the default seat, but cannot hear yet: "
                 f"box {SEAT} is missing, {HEAR}; repair: message setup --box {SEAT}")
-
-
-@pytest.fixture
-def macos(monkeypatch):
-    monkeypatch.setattr(default_seat, "current_platform", lambda: "darwin")
 
 
 @pytest.fixture
@@ -99,7 +91,8 @@ def live_child():
 
 # ---------- a named launch, the gate passed -----------------------------------------
 
-def test_named_seat_word_takes_a_free_seat(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_named_seat_word_takes_a_free_seat(tmp_path, work):
     env = seat_env(tmp_path)
     seat, said = named(env, SEAT)
     assert seat.launch.agent.name == SEAT and seat.claim is not None
@@ -109,7 +102,8 @@ def test_named_seat_word_takes_a_free_seat(tmp_path, macos, work):
     assert said == [default_seat.taken_line(SEAT)]
 
 
-def test_named_seat_word_while_held_is_refused(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_named_seat_word_while_held_is_refused(tmp_path, work):
     env = seat_env(tmp_path)
     write_sidecar(env)
     line = refused(env, SEAT)
@@ -118,7 +112,8 @@ def test_named_seat_word_while_held_is_refused(tmp_path, macos, work):
     assert claim_of(env) is None
 
 
-def test_named_seat_word_in_the_start_race_is_refused(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_named_seat_word_in_the_start_race_is_refused(tmp_path, work):
     """A live CLAIM and no sidecar: the door alone would let this through."""
     env = seat_env(tmp_path)
     write_seat_claim(env)
@@ -126,7 +121,8 @@ def test_named_seat_word_in_the_start_race_is_refused(tmp_path, macos, work):
     assert claim_of(env)["sessionId"] == SID       # untouched
 
 
-def test_named_seat_word_from_the_holders_own_pane_is_refused(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_named_seat_word_from_the_holders_own_pane_is_refused(tmp_path, work):
     """Typed in the seat's own tool shell: same pane, the holder is the
     launcher's ancestor (here: itself). Nested (direct) and --in-tmux."""
     env = seat_env(tmp_path, TMUX_PANE="%4")
@@ -135,7 +131,8 @@ def test_named_seat_word_from_the_holders_own_pane_is_refused(tmp_path, macos, w
     assert REFUSE in refused(env, "--in-tmux", SEAT, in_tmux=True)
 
 
-def test_a_refusal_for_a_holder_with_no_id_says_so(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_a_refusal_for_a_holder_with_no_id_says_so(tmp_path, work):
     """B3: a claim-sourced holder with no id yet reads as HELD does."""
     env = seat_env(tmp_path)
     write_seat_claim(env, sid=None)
@@ -144,7 +141,8 @@ def test_a_refusal_for_a_holder_with_no_id_says_so(tmp_path, macos, work):
     assert "session  (" not in line
 
 
-def test_allow_second_holder_named_starts_beside_and_takes_no_claim(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_allow_second_holder_named_starts_beside_and_takes_no_claim(tmp_path, work):
     env = seat_env(tmp_path)
     write_seat_claim(env)
     before = holders.claim_paths(SEAT, env)[1].read_bytes()
@@ -154,14 +152,16 @@ def test_allow_second_holder_named_starts_beside_and_takes_no_claim(tmp_path, ma
     assert holders.claim_paths(SEAT, env)[1].read_bytes() == before
 
 
-def test_spawner_named_seat_word_takes_a_free_seat(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_spawner_named_seat_word_takes_a_free_seat(tmp_path, work):
     env = seat_env(tmp_path)
     seat, said = named(env, SEAT, "-n", "seat-x")
     assert seat.launch.agent.name == SEAT and claim_of(env)["pid"] == os.getpid()
     assert said == [default_seat.taken_line(SEAT)]
 
 
-def test_spawner_named_seat_word_while_held_starts_plain_with_held(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_spawner_named_seat_word_while_held_starts_plain_with_held(tmp_path, work):
     env = seat_env(tmp_path)
     write_seat_claim(env)
     seat, [line] = named(env, SEAT, "-n", "seat-x")
@@ -170,7 +170,7 @@ def test_spawner_named_seat_word_while_held_starts_plain_with_held(tmp_path, mac
     assert line.startswith(f"starting plain: the default seat {SEAT} is held by session {SID}")
 
 
-def test_named_seat_word_unsure_launches_named_and_takes_no_claim(tmp_path, macos, work,
+def test_named_seat_word_unsure_launches_named_and_takes_no_claim(tmp_path, work,
                                                                   monkeypatch):
     """Q17: the check cannot run (an empty table): named, UNSURE, no claim."""
     monkeypatch.setattr(default_seat._procs, "table", dict)
@@ -182,7 +182,7 @@ def test_named_seat_word_unsure_launches_named_and_takes_no_claim(tmp_path, maco
                      "takes no claim and may be a second holder")]
 
 
-def test_a_busy_lock_on_the_named_road_is_q17(tmp_path, macos, work, monkeypatch):
+def test_a_busy_lock_on_the_named_road_is_q17(tmp_path, work, monkeypatch):
     env = seat_env(tmp_path)
     monkeypatch.setattr(default_seat, "SEAT_LOCK_WAIT_S", 0.2)
     with holders.locked(SEAT, env):
@@ -191,7 +191,8 @@ def test_a_busy_lock_on_the_named_road_is_q17(tmp_path, macos, work, monkeypatch
     assert "held the lock" in line and line.endswith("may be a second holder")
 
 
-def test_a_named_start_takes_the_seat_from_a_stale_claim(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_a_named_start_takes_the_seat_from_a_stale_claim(tmp_path, work):
     env = seat_env(tmp_path)
     write_seat_claim(env, pid=dead_pid())
     seat, _said = named(env, SEAT)
@@ -200,7 +201,8 @@ def test_a_named_start_takes_the_seat_from_a_stale_claim(tmp_path, macos, work):
 
 # ---------- a named launch, the gate failed --------------------------------------------
 
-def test_named_seat_word_without_a_box_takes_a_free_seat_with_the_line(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_named_seat_word_without_a_box_takes_a_free_seat_with_the_line(tmp_path, work):
     """N1 (B): the claim is taken all the same; the line says it holds the
     seat and cannot hear yet, and why."""
     env = seat_env(tmp_path, box=2, stderr=NO_BOX_STDERR)
@@ -209,7 +211,8 @@ def test_named_seat_word_without_a_box_takes_a_free_seat_with_the_line(tmp_path,
     assert said == [HOLDS_NO_BOX]
 
 
-def test_named_seat_word_unboxed_on_a_free_seat(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_named_seat_word_unboxed_on_a_free_seat(tmp_path, work):
     """N5: UNBOXED, named, free: it takes the seat and says it may not hear."""
     env = seat_env(tmp_path, box=97)
     seat, [line] = named(env, SEAT)
@@ -219,20 +222,8 @@ def test_named_seat_word_unboxed_on_a_free_seat(tmp_path, macos, work):
                     "this session may not hear Delta messages or calls")
 
 
-def test_named_seat_word_on_linux_takes_the_claim(tmp_path, work, monkeypatch):
-    """N1 (B) condition 2: on Linux the claim is taken all the same, so no
-    second holder appears once sessionmail SM-932 lands."""
-    monkeypatch.setattr(default_seat, "current_platform", lambda: "linux")
-    env = seat_env(tmp_path)
-    seat, [line] = named(env, SEAT)
-    assert seat.launch.agent.name == SEAT and claim_of(env)["pid"] == os.getpid()
-    assert line == (f"this session is {SEAT} and holds the default seat, but cannot hear "
-                    f"yet: the default seat {SEAT} is macOS-only for now: sessionmail cannot "
-                    f"yet read Linux start times, {HEAR}")
-    assert not (tmp_path / "stubs" / "message.calls").exists()
-
-
-def test_spawner_named_seat_word_with_a_failed_gate_launches_named(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_spawner_named_seat_word_with_a_failed_gate_launches_named(tmp_path, work):
     """B1: `-n` on a failed gate with the seat free is a NAMED launch."""
     env = seat_env(tmp_path, box=2, stderr=NO_BOX_STDERR)
     seat, said = named(env, SEAT, "-n", "seat-x")
@@ -240,17 +231,16 @@ def test_spawner_named_seat_word_with_a_failed_gate_launches_named(tmp_path, mac
     assert said == [HOLDS_NO_BOX]
 
 
-@pytest.mark.parametrize("gate", ["NO_BOX", "UNBOXED", "LINUX"])
+@pytest.mark.needs_host
+@pytest.mark.parametrize("gate", ["NO_BOX", "UNBOXED"])
 @pytest.mark.parametrize("source", ["claim", "sidecar"])
-def test_named_seat_word_with_a_failed_gate_still_meets_the_holder(tmp_path, work, monkeypatch,
-                                                                   gate, source):
+def test_named_seat_word_with_a_failed_gate_still_meets_the_holder(tmp_path, work, gate,
+                                                                   source):
     """M1 + N3 + N4: the holder check runs whatever the gate says, READ-ONLY
     (no lock file, no claim, no holders/), and ONE line prints, the holder's:
     a hand launch exits 3 with the door's line; `-n` starts plain with HELD;
     the flag starts beside with the override line (N2)."""
-    platform = "linux" if gate == "LINUX" else "darwin"
-    monkeypatch.setattr(default_seat, "current_platform", lambda: platform)
-    box = {"NO_BOX": 2, "UNBOXED": 97, "LINUX": 0}[gate]
+    box = {"NO_BOX": 2, "UNBOXED": 97}[gate]
     env = seat_env(tmp_path, box=box, stderr=NO_BOX_STDERR if box == 2 else "")
     if source == "claim":
         # holders/ exists here (the claim is in it): the claim is untouched
@@ -272,7 +262,8 @@ def test_named_seat_word_with_a_failed_gate_still_meets_the_holder(tmp_path, wor
         assert no_holders_dir(tmp_path)
 
 
-def test_named_start_in_the_holders_shell_with_a_failed_gate_is_refused(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_named_start_in_the_holders_shell_with_a_failed_gate_is_refused(tmp_path, work):
     """N5: the narrow own-pane rule on the failed-gate road."""
     env = seat_env(tmp_path, box=2, stderr=NO_BOX_STDERR, TMUX_PANE="%4")
     write_sidecar(env, tmux="priv:@1.%4")
@@ -280,7 +271,7 @@ def test_named_start_in_the_holders_shell_with_a_failed_gate_is_refused(tmp_path
     assert no_holders_dir(tmp_path)
 
 
-def test_a_failed_gate_and_an_unmeasured_check_print_both_lines(tmp_path, macos, work,
+def test_a_failed_gate_and_an_unmeasured_check_print_both_lines(tmp_path, work,
                                                                 monkeypatch):
     """B2 + N5: two facts, two lines; named, no claim, nothing written."""
     monkeypatch.setattr(default_seat._procs, "table", dict)
@@ -296,7 +287,8 @@ def test_a_failed_gate_and_an_unmeasured_check_print_both_lines(tmp_path, macos,
 
 # ---------- named resume and --continue --------------------------------------------------
 
-def test_named_resume_takes_a_free_seat(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_named_resume_takes_a_free_seat(tmp_path, work):
     """An unkeyed resume keeps its own id: the claim names the resumed one."""
     env = seat_env(tmp_path)
     seat, said = named(env, SEAT, "--resume", SID)
@@ -306,7 +298,8 @@ def test_named_resume_takes_a_free_seat(tmp_path, macos, work):
     assert said == [default_seat.taken_line(SEAT)]
 
 
-def test_named_resume_while_held_is_refused(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_named_resume_while_held_is_refused(tmp_path, work):
     env = seat_env(tmp_path)
     child = live_child()
     try:
@@ -318,7 +311,8 @@ def test_named_resume_while_held_is_refused(tmp_path, macos, work):
         child.wait()
 
 
-def test_named_continue_takes_a_free_seat_with_no_id(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_named_continue_takes_a_free_seat_with_no_id(tmp_path, work):
     """`--continue`: the vendor picks the session, so the claim names no id;
     a later HELD finds it in the sidecar of the claim's pid."""
     env = seat_env(tmp_path)
@@ -331,7 +325,7 @@ def test_named_continue_takes_a_free_seat_with_no_id(tmp_path, macos, work):
     assert f"held by session {SID} (pid {os.getpid()}" in line
 
 
-def test_named_seat_resume_opens_no_system_prompt_door(tmp_path, macos, work):
+def test_named_seat_resume_opens_no_system_prompt_door(tmp_path, work):
     """A shadowing body on a named resume: no append door in the argv (the
     session keeps the prompt it was born with, MEASURED in f02)."""
     env = seat_env(tmp_path)
@@ -359,7 +353,7 @@ def dash_resume(env: dict, monkeypatch, capsys, *flags: str) -> tuple[int, str]:
     return code, capsys.readouterr().err
 
 
-def test_dash_resume_of_a_seat_born_session_is_plain_with_the_line(tmp_path, macos, work,
+def test_dash_resume_of_a_seat_born_session_is_plain_with_the_line(tmp_path, work,
                                                                    monkeypatch, capsys):
     env = seat_env(tmp_path)
     born(env, SID, {"agent": SEAT})
@@ -372,7 +366,8 @@ def test_dash_resume_of_a_seat_born_session_is_plain_with_the_line(tmp_path, mac
     assert not (tmp_path / "stubs" / "message.calls").exists()     # no gate on '-'
 
 
-def test_resumed_names_the_live_holder(tmp_path, macos, work, monkeypatch, capsys):
+@pytest.mark.needs_host
+def test_resumed_names_the_live_holder(tmp_path, work, monkeypatch, capsys):
     """B8: the same read-only check as the dry run names who holds it now."""
     env = seat_env(tmp_path)
     born(env, SID, {"agent": SEAT})
@@ -390,7 +385,7 @@ def test_resumed_names_the_live_holder(tmp_path, macos, work, monkeypatch, capsy
 
 
 @pytest.mark.parametrize("birth", [{"agent": "scout"}, {"agent": SEAT, "seat": "proj/role"}, None])
-def test_dash_resume_of_another_session_prints_nothing(tmp_path, macos, work, monkeypatch,
+def test_dash_resume_of_another_session_prints_nothing(tmp_path, work, monkeypatch,
                                                        capsys, birth):
     env = seat_env(tmp_path)
     if birth is not None:
@@ -399,7 +394,7 @@ def test_dash_resume_of_another_session_prints_nothing(tmp_path, macos, work, mo
     assert "resuming plain" not in err
 
 
-def test_dash_continue_prints_no_resumed_line(tmp_path, macos, work, monkeypatch, capsys):
+def test_dash_continue_prints_no_resumed_line(tmp_path, work, monkeypatch, capsys):
     env = seat_env(tmp_path)
     _code, err = dash_resume(env, monkeypatch, capsys, "--continue")
     assert "resuming plain" not in err
@@ -415,7 +410,8 @@ def dry(env: dict, monkeypatch, capsys, *argv: str) -> tuple[int, str]:
     return code, captured.out
 
 
-def test_dry_run_on_the_named_road(tmp_path, macos, work, monkeypatch, capsys):
+@pytest.mark.needs_host
+def test_dry_run_on_the_named_road(tmp_path, work, monkeypatch, capsys):
     env = seat_env(tmp_path, box=2, stderr=NO_BOX_STDERR)
     code, out = dry(env, monkeypatch, capsys, SEAT)
     assert code == EXIT_OK
@@ -433,18 +429,21 @@ def test_dry_run_on_the_named_road(tmp_path, macos, work, monkeypatch, capsys):
     assert no_holders_dir(tmp_path)
 
 
-def test_a_named_dry_run_never_exits_3(tmp_path, macos, work, monkeypatch, capsys):
+@pytest.mark.needs_host
+def test_a_named_dry_run_never_exits_3(tmp_path, work, monkeypatch, capsys):
     env = seat_env(tmp_path)
     write_seat_claim(env)
     code, out = dry(env, monkeypatch, capsys, SEAT)
     assert code == EXIT_OK and "would REFUSE" in out
 
 
-def test_a_live_named_refusal_exits_3_through_main(tmp_path, macos, work, monkeypatch, capsys):
+@pytest.mark.needs_host
+def test_a_live_named_refusal_exits_3_through_main(tmp_path, work, monkeypatch, capsys):
     env = seat_env(tmp_path)
     write_seat_claim(env)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.setattr(st, "execute", lambda plan: pytest.fail("main went live: it must refuse"))
     pretend_a_terminal(monkeypatch)
     assert st.main([SEAT]) == EXIT_HELD
     assert f"session start: {SEAT} {REFUSE}" in capsys.readouterr().err
@@ -452,7 +451,8 @@ def test_a_live_named_refusal_exits_3_through_main(tmp_path, macos, work, monkey
 
 # ---------- the tmux path: the pane claims for itself ---------------------------------
 
-def test_bare_in_tmux_from_the_holders_own_pane_is_held(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_bare_in_tmux_from_the_holders_own_pane_is_held(tmp_path, work):
     """A tmux placement never replaces its own pane: a holder in the
     launcher's pane that is NOT its ancestor still holds the seat."""
     from test_start_singleton import bare
@@ -470,7 +470,8 @@ def test_bare_in_tmux_from_the_holders_own_pane_is_held(tmp_path, macos, work):
         child.wait()
 
 
-def test_a_legacy_tmux_claim_with_no_id_says_held_in_the_pane(tmp_path, macos, work):
+@pytest.mark.needs_host
+def test_a_legacy_tmux_claim_with_no_id_says_held_in_the_pane(tmp_path, work):
     """A claim an older launcher re-pointed at a keyed pane carries
     `sessionId` null and `via: tmux placement`; HELD still says `id minted
     in the pane` for it."""
@@ -497,7 +498,7 @@ def _no_window(monkeypatch) -> list:
     return placed
 
 
-def test_a_seat_placement_takes_no_claim(tmp_path, macos, work, monkeypatch):
+def test_a_seat_placement_takes_no_claim(tmp_path, work, monkeypatch):
     """ST-285, ruled (3): the outer launcher of a placement claims nothing,
     bare or named. The pane's own in-place launch takes the seat."""
     env = seat_env(tmp_path, TMUX="/x,1,2")
@@ -510,7 +511,8 @@ def test_a_seat_placement_takes_no_claim(tmp_path, macos, work, monkeypatch):
     assert not os.path.exists(holders.claim_paths(SEAT, env)[1]), "the outer launcher claimed"
 
 
-def test_a_held_named_seat_placement_is_refused_at_the_caller(tmp_path, macos, work,
+@pytest.mark.needs_host
+def test_a_held_named_seat_placement_is_refused_at_the_caller(tmp_path, work,
                                                                 monkeypatch, capsys):
     """A hand launch of the seat word that meets a holder is refused before
     any window opens (exit 3), by a READ of the seat's check."""
@@ -581,7 +583,7 @@ def race(tmp_path: Path, launches: list[tuple[list[str], dict]]) -> tuple[list, 
     return results, argvs
 
 
-@on_macos
+@pytest.mark.needs_host
 def test_two_named_failed_gate_launches_give_one_holder(tmp_path):
     """N1 (B): NO_BOX on both; one takes the seat, the other is refused."""
     results, argvs = race(tmp_path, [([SEAT], {"MESSAGE_EXIT": "2"})] * 2)
@@ -590,7 +592,7 @@ def test_two_named_failed_gate_launches_give_one_holder(tmp_path):
     assert any("holds the default seat, but cannot hear yet" in err for _c, err in results)
 
 
-@on_macos
+@pytest.mark.needs_host
 def test_an_unboxed_named_launch_racing_a_bare_start_gives_one_holder(tmp_path):
     results, argvs = race(tmp_path, [([SEAT], {"MESSAGE_EXIT": "97"}), ([], {})])
     assert sum("--agent" in argv for argv in argvs.values()) == 1, (argvs, results)
@@ -602,7 +604,7 @@ def test_an_unboxed_named_launch_racing_a_bare_start_gives_one_holder(tmp_path):
         assert named_code == 0 and "is held by" in bare_err
 
 
-@on_macos
+@pytest.mark.needs_host
 def test_tmux_named_start_claims_the_pane(tmp_path):
     """On the conftest's private server: the pane's own in-place launch
     claims the seat, naming the pane's process (the launcher that placed it

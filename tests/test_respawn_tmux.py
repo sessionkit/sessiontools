@@ -46,7 +46,8 @@ from sessiontools.start import default_seat
 from sessiontools.start import pane as _pane
 from sessiontools.start.record import parse_command, render_command
 
-pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
+pytestmark = [pytest.mark.needs_host,
+              pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")]
 
 TIMEOUT = 30
 
@@ -466,8 +467,6 @@ def test_vi_end_to_end_the_entered_line_survives_two_respawns(tmp_path):
     assert len(lines) == 2 and all(f"{real.socket}:{pane}" in line for line in lines)
 
 
-@pytest.mark.skipif(sys.platform != "darwin",
-                    reason="the default seat is macOS-only until sessionmail SM-932")
 def test_vii_a_held_default_seat_respawns_and_keeps_the_seat(tmp_path):
     """Design §8: `respawn-pane -k` does not wait for the old seat to die.
     Here it lingers 5s after SIGHUP, so its claim and sidecar are still live

@@ -28,6 +28,7 @@ from start_support import (
     session_cmd,
     without_known_paths,
     write_key_init_stub,
+    write_message_stub,
 )
 
 from sessiontools import start
@@ -295,6 +296,7 @@ def test_a_plain_session_window_is_named_after_the_vendor(monkeypatch):
 
 # ---------- end to end: the exec is real (a stub claude on PATH) ------------------------------
 
+@pytest.mark.needs_host
 def test_direct_launch_execs_the_stub_vendor_with_identity_env(tmp_path):
     result, record, work = launch_e2e(tmp_path, "scout", "hello", "world")
     assert result.returncode == 0, result.stderr
@@ -309,8 +311,9 @@ def test_direct_launch_execs_the_stub_vendor_with_identity_env(tmp_path):
     assert (record / "suggestion-env").read_text() == "false"   # SESH-734
     plugin = argv[argv.index("--plugin-dir") + 1]
     assert os.path.isfile(os.path.join(plugin, "agents", "scout.md"))
-    assert argv[argv.index("--add-dir") + 1] == plugin       # one carrier, twice
-    assert os.path.isfile(os.path.join(plugin, ".claude", "agents", "scout.md"))
+    assert plugin not in argv[argv.index("--plugin-dir") + 2:]   # once: no --add-dir (ST-333)
+    assert "--add-dir" not in argv
+    assert not os.path.exists(os.path.join(plugin, ".claude"))
 
 
 #: The stub vendor, plus one line per SESSION_IDENTITY_VARS name: what the
@@ -321,6 +324,7 @@ IDENTITY_VENDOR_STUB = VENDOR_STUB + "".join(
 PARENT = "11111111-2222-4333-8444-555555555555"
 
 
+@pytest.mark.needs_host
 def test_a_direct_launch_inside_a_seat_hands_the_agent_none_of_the_parents_identity(
         tmp_path):
     """ST-113 (b), behaviourally, as repro-001 S2 measured it: the direct path
@@ -377,6 +381,7 @@ SIGNING_VENDOR_STUB = VENDOR_STUB + "".join(
     for key in SIGNING_KEYS)
 
 
+@pytest.mark.needs_host
 def test_an_unkeyed_direct_launch_inside_a_keyed_seat_hands_the_agent_no_signing_config(
         tmp_path):
     """ST-118, as repro-001 S1 measured it: the direct path execs the script
@@ -396,6 +401,7 @@ def test_an_unkeyed_direct_launch_inside_a_keyed_seat_hands_the_agent_no_signing
     assert seen == dict.fromkeys(SIGNING_KEYS, "<unset>")
 
 
+@pytest.mark.needs_host
 def test_an_agent_that_declares_git_env_config_gets_it_over_the_parents_block(tmp_path):
     """ST-118 rca-001 criterion 7, in the agent: the script's `unset` takes
     the parent's whole indexed family first, the declared prelude comes
@@ -419,6 +425,7 @@ def test_an_agent_that_declares_git_env_config_gets_it_over_the_parents_block(tm
     assert f"GIT_CONFIG_GLOBAL={os.devnull}" in names     # the pin reached the agent
 
 
+@pytest.mark.needs_host
 def test_a_live_launch_writes_its_session_dir_and_0600_prompt_file(tmp_path):
     result, _record, _work = launch_e2e(
         tmp_path, "scout", front_matter="start:\n  context:\n    system-prompt:\n"
@@ -433,6 +440,7 @@ def test_a_live_launch_writes_its_session_dir_and_0600_prompt_file(tmp_path):
     assert glob.glob(str(sessions / "*" / "session-id"))
 
 
+@pytest.mark.needs_host
 def test_direct_launch_idle_injects_only_the_boot_trigger(tmp_path):
     result, record, _work = launch_e2e(tmp_path, "--idle", "scout")
     assert result.returncode == 0, result.stderr
@@ -440,6 +448,7 @@ def test_direct_launch_idle_injects_only_the_boot_trigger(tmp_path):
 
 
 @pytest.mark.parametrize("bare", [(), ("-",)], ids=["no-agent", "dash"])
+@pytest.mark.needs_host
 def test_a_bare_idle_launch_injects_no_boot_line(tmp_path, bare):
     result, record, _work = launch_e2e(tmp_path, "--idle", *bare)
     assert result.returncode == 0, result.stderr
@@ -453,6 +462,7 @@ def test_a_bare_idle_launch_injects_no_boot_line(tmp_path, bare):
             assert "agent MD" not in text and "startup manifest" not in text, path
 
 
+@pytest.mark.needs_host
 def test_a_bare_idle_launch_with_words_sends_only_the_words(tmp_path):
     result, record, _work = launch_e2e(tmp_path, "--idle", "-", "stand", "by")
     assert result.returncode == 0, result.stderr
@@ -461,6 +471,7 @@ def test_a_bare_idle_launch_with_words_sends_only_the_words(tmp_path):
     assert any(arg.strip() == "stand by" for arg in argv), argv
 
 
+@pytest.mark.needs_host
 def test_idle_launches_with_the_agents_own_door_intact(tmp_path):
     result, record, _work = launch_e2e(tmp_path, "--idle", "scout", front_matter=DOUBLE_DOOR)
     assert result.returncode == 0, result.stderr
@@ -469,6 +480,7 @@ def test_idle_launches_with_the_agents_own_door_intact(tmp_path):
     assert argv[argv.index("--append-system-prompt-file") + 1] == "/tmp/mine.md"
 
 
+@pytest.mark.needs_host
 def test_an_unrelated_passthrough_flag_still_reaches_the_vendor(tmp_path):
     result, record, _work = launch_e2e(tmp_path, "scout", "--effort", "max", "--x=1")
     assert result.returncode == 0, result.stderr
@@ -477,6 +489,7 @@ def test_an_unrelated_passthrough_flag_still_reaches_the_vendor(tmp_path):
     assert [argv[i + 1] for i in at] == ["high", "max"] and "--x=1" in argv
 
 
+@pytest.mark.needs_host
 def test_a_keyed_live_launch_mints_through_the_primitive(tmp_path):
     stub, record_file = write_key_init_stub(tmp_path)
     result, record, _work = launch_e2e(tmp_path, "--keyed", "scout",
@@ -490,6 +503,7 @@ def test_a_keyed_live_launch_mints_through_the_primitive(tmp_path):
 UUID_SHAPED = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
 
 
+@pytest.mark.needs_host
 def test_a_keyed_dry_run_runs_no_primitive_and_creates_nothing(tmp_path):
     stub, record_file = write_key_init_stub(tmp_path)
     result, record, _work = launch_e2e(tmp_path, "--dry-run", "--keyed", "scout",
@@ -522,6 +536,7 @@ def test_known_paths_go_but_an_id_minted_beneath_them_stays(tmp_path, monkeypatc
         assert re.search(UUID_SHAPED, without_known_paths(leak, scratch)), leak
 
 
+@pytest.mark.needs_host
 def test_a_dry_run_creates_no_session_directory_and_no_file(tmp_path):
     result, record, _work = launch_e2e(
         tmp_path, "--dry-run", "scout", "hi",
@@ -533,6 +548,7 @@ def test_a_dry_run_creates_no_session_directory_and_no_file(tmp_path):
     assert "--append-system-prompt-file" in result.stdout and "system-prompt.md" in result.stdout
 
 
+@pytest.mark.needs_host
 def test_a_dry_run_names_secrets_and_calls_no_backend(tmp_path):
     bin_dir = tmp_path / "pass-bin"
     bin_dir.mkdir()
@@ -566,6 +582,7 @@ DOUBLE_DOOR = ("claude:\n  append-system-prompt-file: /tmp/mine.md\n"
     ("a duplicated door", ["scout"], DOUBLE_DOOR, "is opened twice"),
     ("Fable", ["scout", "--model", "fable"], "", "Fable is not enabled here"),
 ])
+@pytest.mark.needs_host
 def test_the_six_refusals_exit_2_and_nothing_launches(tmp_path, name, argv, front_matter,
                                                       stderr_has):
     result, record, _work = launch_e2e(tmp_path, *argv, front_matter=front_matter)
@@ -577,6 +594,7 @@ def test_the_six_refusals_exit_2_and_nothing_launches(tmp_path, name, argv, fron
     assert not sessions.exists() or list(sessions.iterdir()) == []
 
 
+@pytest.mark.needs_host
 def test_the_fable_refusal_asks_through_message_send(tmp_path):
     result, _record, _work = launch_e2e(
         tmp_path, "scout", "--model", "fable",
@@ -586,6 +604,7 @@ def test_the_fable_refusal_asks_through_message_send(tmp_path):
     assert "session mail" not in result.stderr
 
 
+@pytest.mark.needs_host
 def test_a_message_containing_the_word_fable_still_launches(tmp_path):
     result, record, _work = launch_e2e(tmp_path, "scout", "ask", "about", "fable")
     assert result.returncode == 0, result.stderr
@@ -635,6 +654,7 @@ def test_golden_dry_run_direct(tmp_path):
     root = make_agents_root(tmp_path, front_matter=GOLDEN_FRONT_MATTER)
     for sub in ("bin", "home", "work", "tmpdir"):
         (tmp_path / sub).mkdir()
+    write_message_stub(tmp_path / "bin")
     env = clean_env(AGENTS_DIR=root, HOME=str(tmp_path / "home"),
                     TMPDIR=str(tmp_path / "tmpdir"), TZ="UTC",
                     PATH=f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")

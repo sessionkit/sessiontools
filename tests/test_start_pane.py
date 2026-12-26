@@ -37,6 +37,8 @@ MOVED = ["--first-message-file", F, "--first-message-file-over", "0"]
     (["--tmux-target", "reviewer", "reviewer"], ["reviewer"]),
     (["--in-tmux", "--switch", "reviewer"], ["reviewer"]),
     (["--in-tmux", "--no-switch", "--keyed", "reviewer"], ["--keyed", "reviewer"]),
+    # the outer launcher waits; the pane never does
+    (["--tmux-target", "eng", "--wait", "--keyed", "reviewer"], ["--keyed", "reviewer"]),
     (["--directory", "/x", "--in-tmux", "--seat", "s+r", "reviewer", "--model", "opus"],
      ["--directory", "/x", "--seat", "s+r", "reviewer", "--model", "opus"]),
     # vendor passthrough is never touched, a lookalike flag included
@@ -73,12 +75,14 @@ def test_the_pane_line_is_session_start_and_the_argv():
 PREFIXES = [[], ["--keyed"], ["--directory", "/d"], ["--seat=a+b"], ["--idle", "--converse"],
             ["--first-message-file-over", "7"]]
 PLACEMENTS = [["--in-tmux"], ["--tmux-target", "eng"], ["--tmux-target=eng:w"],
-              ["--in-tmux", "--switch"], ["--tmux-target", "reviewer", "--no-switch"]]
+              ["--in-tmux", "--switch"], ["--tmux-target", "reviewer", "--no-switch"],
+              ["--in-tmux", "--wait"]]
 AGENTS = [["reviewer"], ["-"]]
 TAILS = [[], ["hi"], ["review", "the", "auth"], ["hi", "--model", "opus"], ["--model", "opus"],
          ["--resume", "x"]]
 
-PLACEMENT_FIELDS = {"in_tmux": False, "tmux_target": None, "switch": False, "no_switch": False}
+PLACEMENT_FIELDS = {"in_tmux": False, "tmux_target": None, "switch": False, "no_switch": False,
+                    "wait": False}
 
 
 def parsed(argv):

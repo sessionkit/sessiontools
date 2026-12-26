@@ -11,10 +11,12 @@ TMPDIR deeper than the one that broke them, so the fix cannot quietly undo.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+from _shorttmp import short_tmp
 from test_listing import CWD
 
 from sessiontools import window
@@ -62,9 +64,16 @@ def test_the_once_broken_tests_pass_under_a_deep_tmpdir(tmp_path):
     deep = deep_dir(tmp_path / "t")
     env = {k: v for k, v in os.environ.items() if k != "PYTEST_DEBUG_TEMPROOT"}
     env["TMPDIR"] = str(deep)
-    run = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *ONCE_BROKEN],
-        cwd=ROOT, env=env, capture_output=True, text=True, timeout=300, check=False)
+    made = None
+    if not env.get("SESSIONTOOLS_TEST_TMUX_DIR"):
+        made = env["SESSIONTOOLS_TEST_TMUX_DIR"] = short_tmp("dt")
+    try:
+        run = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *ONCE_BROKEN],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=300, check=False)
+    finally:
+        if made:                                   # the short folder is ours: leave no /tmp/dt*
+            shutil.rmtree(made, ignore_errors=True)
     tail = run.stdout[-3000:] + run.stderr[-2000:]
     assert run.returncode == 0, tail
     assert "7 passed" in run.stdout, tail          # 5 + 1 + 1: the parametrized one is two

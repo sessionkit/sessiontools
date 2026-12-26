@@ -3,7 +3,7 @@
 The module's rule (`environment.py` header): nothing reaches an agent's
 environment that its own file did not declare. Three places broke it, and
 `findings/rca.md` names them: `host_environ()` copies the launcher's whole
-environment; `ensure_session()` can BIRTH a tmux server from it, and a server
+environment; `place_pane()` can BIRTH a tmux server from it, and a server
 keeps its starter's environment for every pane it ever makes; the launch
 script's first line unsets identity names only.
 
@@ -35,7 +35,7 @@ from sessiontools.start.environment import (
     host_environ,
     render_identity_unset,
 )
-from sessiontools.start.placement import ensure_session
+from sessiontools.start.placement import place_pane
 
 #: A FAKE value for each name in the credential set (rca.md D1).
 FAKES = {
@@ -69,7 +69,7 @@ def test_host_environ_drops_a_credential(name):
 # ---------- (b) the server birth: the leak that outlives the launch ----------
 
 def _pane_sees(socket_dir: str, client_env: dict, name: str) -> str:
-    """Open a window through a token-less client on the server `ensure_session`
+    """Open a window through a token-less client on the server `place_pane`
     born, and read what the pane's shell holds for NAME (`<unset>` if absent)."""
     out = Path(socket_dir) / f"seen-{name}"
     command = f'printf %s "${{{name}-<unset>}}" > {out}'
@@ -84,10 +84,11 @@ def _pane_sees(socket_dir: str, client_env: dict, name: str) -> str:
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 @pytest.mark.parametrize("name", sorted(CREDENTIALS))
-def test_a_server_born_by_ensure_session_hands_no_credential_to_a_later_pane(
+@pytest.mark.needs_host
+def test_a_server_born_by_a_placement_hands_no_credential_to_a_later_pane(
         monkeypatch, name):
     """SK-80 investigate-003 probe B, as a test: the launcher holds the fake
-    credential, `ensure_session` births the server, and a LATER window opened
+    credential, `place_pane` births the server, and a LATER window opened
     by a client that holds no credential must not find it in its pane."""
     # a short private dir: a unix socket path is capped near 104 bytes
     private = tempfile.mkdtemp(prefix="st143-")
@@ -97,7 +98,9 @@ def test_a_server_born_by_ensure_session_hands_no_credential_to_a_later_pane(
             monkeypatch.delenv(var, raising=False)
         launcher = {"PATH": os.environ["PATH"], "TMUX_TMPDIR": private,
                     name: CREDENTIALS[name]}
-        assert ensure_session("st143", launcher) is True
+        placed = place_pane("sleep 60", private, "st143", "seat", "st143", False, {},
+                            environ=launcher)
+        assert placed.created_session
         client = {"PATH": os.environ["PATH"], "TMUX_TMPDIR": private}
         assert name not in client
         assert _pane_sees(private, client, name) == "<unset>"

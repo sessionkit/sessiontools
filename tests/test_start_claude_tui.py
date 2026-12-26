@@ -164,6 +164,7 @@ def test_a_project_renderer_choice_under_the_work_dir_is_never_overridden(tmp_pa
     assert door(plan(tmp_path, scratch)) is None
 
 
+@pytest.mark.needs_host
 def test_a_live_launch_reads_the_users_file_and_never_writes_it(tmp_path):
     """End to end against a stub claude: the user's own settings name no
     `tui`, so the door carries the default, and their file is byte for

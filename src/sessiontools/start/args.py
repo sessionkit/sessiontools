@@ -109,7 +109,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="the seat this session takes (project+role, e.g. voicemode+super): "
              "written with the agent's name to <session dir>/settings/session.json "
              "at birth, so `session settings` reads the seat's layer. A spawner "
-             "passes it; an agent's name is not a seat")
+             "passes it; an agent's name is not a seat. On a hand launch (no "
+             "claude -n/--name) the seat is also the claim: a second start for "
+             "the same seat is refused, exit 3, and the session is told who it "
+             "is (SESSION_SEAT; with a plus, EMAIL and a git identity)")
+    parser.add_argument(
+        "--subscribe", metavar="BOX", action="append", default=None,
+        help="subscribe the session to BOX from its birth: added to "
+             "SESSIONMAIL_SUBSCRIBE, after the agent file's own value, before "
+             "the launch copies it into the session's settings. Repeat it for "
+             "more boxes; not with a resume, which has no birth")
     parser.add_argument(
         "--first-message-file-over", metavar="BYTES", type=int, default=None,
         help="carry an initial message longer than BYTES in a 0600 file and "
@@ -123,6 +132,13 @@ def build_parser() -> argparse.ArgumentParser:
     # and `plan.resolve`'s.
     parser.add_argument(
         "--first-message-file", metavar="PATH", default=None, help=argparse.SUPPRESS)
+    # The pane's re-entry path, its other half: the outer launcher writes the
+    # values of the agent file's `environment: inherit:` names that ITS
+    # environment holds to a 0600 file, and the pane's line names it here,
+    # since a pane's own environment is the tmux server's. Internal and
+    # hidden, as above; its refusals are `pane.read_inherit_file`'s.
+    parser.add_argument(
+        "--inherit-file", metavar="PATH", default=None, help=argparse.SUPPRESS)
     parser.add_argument(
         "--allow-second-holder", action="store_true",
         help="launch even though a live session already holds this agent: "
@@ -137,14 +153,27 @@ def build_parser() -> argparse.ArgumentParser:
         "--in-tmux", action="store_true",
         help="place the session in a tmux window instead of exec-ing in "
              "place (the old launcher's --tmux, renamed: claude owns --tmux). "
-             "Outside tmux with no --tmux-target SESSION, the window goes in "
-             "session 'agents', created if it is missing")
+             "With no --tmux-target SESSION, --project or agent-file session, "
+             "the window goes in the seat's own session (its claim's name), "
+             "created if missing, inside tmux or out")
     parser.add_argument(
         "--tmux-target", metavar="SESSION[:WINDOW]",
         help="tmux session (matched by EXACT name) and optional window name "
-             "to place into; implies --in-tmux. The window is named after "
-             "the agent unless WINDOW is given; SESSION:WINDOW replaces the "
-             "old launcher's window-name flag, which is gone")
+             "to place into; implies --in-tmux. With no SESSION, --project or "
+             "agent-file session, the window goes in the seat's own session "
+             "(its claim's name), created if missing, inside tmux or out. The "
+             "window is named after the agent unless WINDOW is given; "
+             "SESSION:WINDOW replaces the old launcher's window-name flag, "
+             "which is gone")
+    parser.add_argument(
+        "--project", metavar="P",
+        help="place the window in tmux session P (each . and : made _), for a "
+             "worker in a clone or a worktree of project P; implies --in-tmux")
+    parser.add_argument(
+        "--parent", metavar="ADDRESS",
+        help="the address recorded as this session's parent (who started it); "
+             "default: the calling session's own address, else `message "
+             "address` here")
     parser.add_argument(
         "--switch", action="store_true",
         help="switch the tmux client to the new window after placing it")
@@ -152,6 +181,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-switch", action="store_true",
         help="never switch the tmux client, even from an interactive "
              "terminal inside tmux")
+    parser.add_argument(
+        "--wait", action="store_true",
+        help="after placing the window, wait until its session starts and "
+             "say how it went on one line: exit 0 up, 4 a dialog before the "
+             "session (the trust dialog or the MCP approval, named with the "
+             "keys that answer it; none are sent), 5 a slow start (no sign "
+             "of it after 60 s), 6 the pane closed or died first. Only with "
+             "--in-tmux or --tmux-target")
+    parser.add_argument(
+        "--trust", action="store_true",
+        help="answer Claude Code's trust dialog of the window it placed: "
+             "Down, then Enter, once, when the dialog names the window's own "
+             "folder (it writes no byte of ~/.claude.json); implies --wait. "
+             "Exit 4 when it could not. Only with --in-tmux, --tmux-target "
+             "or --project, and a claude session")
     return parser
 
 
@@ -173,8 +217,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     vendor owns them too, and `session start alice --help` reaching `claude
     --help` is harmless.
 
-    --switch/--no-switch WITHOUT A TMUX LAUNCH: accepted-and-inert is the
-    forbidden shape.
+    --switch/--no-switch/--parent/--wait WITHOUT A TMUX LAUNCH: accepted-and-inert
+    is the forbidden shape.
     """
     parser = build_parser()
     if argv is None:
@@ -200,11 +244,30 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                 f"  Did you mean:  {PROG} {name} {agent}\n"
                 "Launcher flags go BEFORE the agent name; everything after "
                 "it reaches the vendor verbatim.")
-    if (args.switch or args.no_switch) and not (args.in_tmux or args.tmux_target):
+    if (args.switch or args.no_switch) and not (args.in_tmux or args.tmux_target or args.project):
         parser.error(
             "--switch/--no-switch decide tmux client focus after a tmux "
-            "placement; without --in-tmux/--tmux-target there is nothing "
-            "to switch. Accepted-and-inert is this launcher's forbidden "
-            "shape -- add --in-tmux (or --tmux-target) or drop the flag.")
+            "placement; without --in-tmux, --tmux-target or --project there "
+            "is nothing to switch. Accepted-and-inert is this launcher's forbidden "
+            "shape -- add --in-tmux, --tmux-target or --project, or drop "
+            "the flag.")
+    if args.parent is not None and not (args.in_tmux or args.tmux_target or args.project):
+        parser.error(
+            "--parent records who started the session of a window it placed; "
+            "without --in-tmux, --tmux-target or --project there is no placement "
+            "to record it on -- add --in-tmux, --tmux-target or --project, or "
+            "drop the flag.")
+    if args.wait and not (args.in_tmux or args.tmux_target or args.project):
+        parser.error(
+            "--wait waits for the session of a window it placed; without "
+            "--in-tmux, --tmux-target or --project the session runs here, "
+            "in place, and there is nothing to wait for -- add --in-tmux, "
+            "--tmux-target or --project, or drop the flag.")
+    if args.trust and not (args.in_tmux or args.tmux_target or args.project):
+        parser.error(
+            "--trust answers the trust dialog of a window it placed; without "
+            "--in-tmux, --tmux-target or --project the session runs here, "
+            "in place, and there is no window to answer in -- add --in-tmux, "
+            "--tmux-target or --project, or drop the flag.")
     return args
 

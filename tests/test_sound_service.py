@@ -208,6 +208,7 @@ def test_the_throttle_outlasts_the_engines_restart_window():
     assert service.THROTTLE >= 3 * float(m.group(1))
 
 
+@pytest.mark.needs_localhost
 def test_the_written_plist_passes_plutil_lint(fence, capsys):
     if not Path("/usr/bin/plutil").exists():
         pytest.skip("no plutil")
@@ -223,6 +224,7 @@ def test_the_written_plist_passes_plutil_lint(fence, capsys):
 
 # --- on ---------------------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_on_builds_writes_boots_out_then_bootstraps_and_pings(fence, capsys):
     rc, out, err = run(["on"], capsys)
     assert rc == 0, err
@@ -244,6 +246,7 @@ def test_on_builds_writes_boots_out_then_bootstraps_and_pings(fence, capsys):
     assert "MacBook Pro Speakers" in out and "96000" in out
 
 
+@pytest.mark.needs_localhost
 def test_on_retries_a_bootstrap_once_on_error_5(fence, capsys):
     fence["state"]["bootstrap_fail"] = 1
     rc, out, err = run(["on"], capsys)
@@ -251,6 +254,7 @@ def test_on_retries_a_bootstrap_once_on_error_5(fence, capsys):
     assert verbs(fence["calls"]).count("bootstrap") == 2
 
 
+@pytest.mark.needs_localhost
 def test_on_gives_up_after_the_one_retry(fence, capsys):
     fence["state"]["bootstrap_fail"] = 2
     rc, out, _ = run(["on"], capsys)
@@ -258,6 +262,7 @@ def test_on_gives_up_after_the_one_retry(fence, capsys):
     assert verbs(fence["calls"]).count("bootstrap") == 2
 
 
+@pytest.mark.needs_localhost
 def test_on_waits_for_the_old_job_then_says_it_is_stuck(fence, capsys, monkeypatch):
     fence["loaded"].add(service.LABEL)
     fence["state"]["stay_loaded"] = True
@@ -273,6 +278,7 @@ def test_on_waits_for_the_old_job_then_says_it_is_stuck(fence, capsys, monkeypat
     assert "bootstrap" not in verbs(fence["calls"])
 
 
+@pytest.mark.needs_localhost
 def test_on_replaces_our_own_loaded_engine_on_the_port(fence, capsys):
     """The port is held, but by our own loaded job: `on` boots it out and
     bootstraps the new one (a re-run of `on` replaces, never refuses)."""
@@ -286,12 +292,14 @@ def test_on_replaces_our_own_loaded_engine_on_the_port(fence, capsys):
     assert verbs(fence["calls"]).count("bootout") == 1 and "bootstrap" in verbs(fence["calls"])
 
 
+@pytest.mark.needs_localhost
 def test_on_with_no_pong_says_where_the_log_is(fence, capsys):
     fence["pong"]["value"] = None
     rc, out, _ = run(["on"], capsys)
     assert rc == 1 and "no pong" in out and str(service.log_path()) in out
 
 
+@pytest.mark.needs_localhost
 def test_on_notes_a_device_that_is_not_running(fence, capsys):
     fence["pong"]["value"] = dict(fence["pong"]["value"], running=False, device="")
     rc, out, _ = run(["on"], capsys)
@@ -307,6 +315,7 @@ def nothing_changed(fence):
     assert not settings.services_dir().exists()            # no service file, no folder
 
 
+@pytest.mark.needs_localhost
 def test_on_refuses_when_the_port_is_held_naming_the_holder(fence, capsys):
     held = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     held.bind(("127.0.0.1", fence["port"]))
@@ -342,6 +351,7 @@ def unchanged_while_loaded(fence):
     assert not service.bin_dir().exists()                          # no build either
 
 
+@pytest.mark.needs_localhost
 def test_on_refuses_a_foreign_holder_while_our_job_is_loaded(fence, capsys):
     fence["loaded"].add(service.LABEL)                              # job pid 4242, not us
     held = held_port(fence)
@@ -356,6 +366,7 @@ def test_on_refuses_a_foreign_holder_while_our_job_is_loaded(fence, capsys):
     unchanged_while_loaded(fence)
 
 
+@pytest.mark.needs_localhost
 def test_on_dry_run_refuses_a_foreign_holder_while_our_job_is_loaded(fence, capsys):
     fence["loaded"].add(service.LABEL)
     held = held_port(fence)
@@ -367,6 +378,7 @@ def test_on_dry_run_refuses_a_foreign_holder_while_our_job_is_loaded(fence, caps
     unchanged_while_loaded(fence)
 
 
+@pytest.mark.needs_localhost
 def test_on_refuses_a_holder_while_our_job_is_loaded_but_not_running(fence, capsys):
     """`print` with no pid: the job is between respawns, so it holds nothing."""
     fence["loaded"].add(service.LABEL)
@@ -380,6 +392,7 @@ def test_on_refuses_a_holder_while_our_job_is_loaded_but_not_running(fence, caps
     unchanged_while_loaded(fence)
 
 
+@pytest.mark.needs_localhost
 def test_on_refuses_a_holder_lsof_cannot_name_while_our_job_is_loaded(fence, capsys, monkeypatch):
     fence["loaded"].add(service.LABEL)
     fence["state"]["pid"] = os.getpid()                             # even if the pid would match
@@ -393,6 +406,7 @@ def test_on_refuses_a_holder_lsof_cannot_name_while_our_job_is_loaded(fence, cap
     unchanged_while_loaded(fence)
 
 
+@pytest.mark.needs_localhost
 def test_on_dry_run_says_our_own_loaded_engine_will_be_replaced(fence, capsys):
     """The holder IS the job's pid (the double reports this process)."""
     if not (shutil.which("lsof") or Path("/usr/sbin/lsof").exists()):
@@ -425,6 +439,7 @@ def test_parse_lsof_names_only_the_processes_bound_to_the_port(text, want):
     assert service.parse_lsof(text, 44100) == want
 
 
+@pytest.mark.needs_localhost
 def test_held_by_our_job_needs_every_holder_to_be_the_jobs_pid(fence):
     fence["loaded"].add(service.LABEL)                              # pid 4242
     assert service.held_by_our_job([("sound-engine", 4242)])
@@ -437,6 +452,7 @@ def test_held_by_our_job_needs_every_holder_to_be_the_jobs_pid(fence):
     assert not service.held_by_our_job([("sound-engine", 4242)])    # not loaded
 
 
+@pytest.mark.needs_localhost
 def test_on_refuses_without_swiftc(fence, capsys, monkeypatch):
     monkeypatch.setattr(service, "swiftc", lambda: None)
     rc, _, err = run(["on"], capsys)
@@ -444,6 +460,7 @@ def test_on_refuses_without_swiftc(fence, capsys, monkeypatch):
     nothing_changed(fence)
 
 
+@pytest.mark.needs_localhost
 def test_on_refuses_when_the_build_fails_and_keeps_the_old_binaries(fence, capsys, monkeypatch):
     bins = service.bin_dir()
     service.build()                                                 # a good build first (fake)
@@ -461,6 +478,7 @@ def test_on_refuses_when_the_build_fails_and_keeps_the_old_binaries(fence, capsy
 
 # --- --dry-run ----------------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_on_dry_run_writes_nothing_and_changes_nothing(fence, capsys):
     rc, out, err = run(["on", "--dry-run"], capsys)
     assert rc == 0, err
@@ -470,6 +488,7 @@ def test_on_dry_run_writes_nothing_and_changes_nothing(fence, capsys):
     assert "sound-engine, sound-event (stale)" in out and fence["pings"] == []
 
 
+@pytest.mark.needs_localhost
 def test_on_dry_run_still_refuses_a_held_port(fence, capsys):
     held = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     held.bind(("127.0.0.1", fence["port"]))
@@ -481,6 +500,7 @@ def test_on_dry_run_still_refuses_a_held_port(fence, capsys):
     nothing_changed(fence)
 
 
+@pytest.mark.needs_localhost
 def test_off_dry_run_removes_nothing(fence, capsys):
     assert run(["on"], capsys)[0] == 0
     fence["calls"].clear()
@@ -492,6 +512,7 @@ def test_off_dry_run_removes_nothing(fence, capsys):
 
 # --- off ----------------------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_off_boots_out_and_removes_the_plist_keeping_the_binaries(fence, capsys):
     assert run(["on"], capsys)[0] == 0
     fence["calls"].clear()
@@ -502,12 +523,14 @@ def test_off_boots_out_and_removes_the_plist_keeping_the_binaries(fence, capsys)
     assert (service.bin_dir() / "sound-engine").exists()
 
 
+@pytest.mark.needs_localhost
 def test_off_purge_removes_the_binaries(fence, capsys):
     assert run(["on"], capsys)[0] == 0
     rc, _, _ = run(["off", "--purge"], capsys)
     assert rc == 0 and list(service.bin_dir().iterdir()) == []
 
 
+@pytest.mark.needs_localhost
 def test_off_when_not_loaded_runs_no_bootout(fence, capsys):
     rc, out, _ = run(["off"], capsys)
     assert rc == 0 and "was not loaded" in out
@@ -559,6 +582,7 @@ def test_the_service_facts_derive_from_the_job(monkeypatch):
     assert service.plist()["LimitLoadToSessionType"] == service.SESSION_TYPE == "Aqua"
 
 
+@pytest.mark.needs_localhost
 def test_on_then_off_leaves_one_file_enabled_true_then_false(fence, capsys):
     rc, out, err = run(["on"], capsys)
     assert rc == 0, out + err
@@ -575,6 +599,7 @@ def test_on_then_off_leaves_one_file_enabled_true_then_false(fence, capsys):
     assert off == {**on, "enabled": False}
 
 
+@pytest.mark.needs_localhost
 def test_off_purge_keeps_the_service_file(fence, capsys):
     assert run(["on"], capsys)[0] == 0
     rc, out, err = run(["off", "--purge"], capsys)
@@ -583,6 +608,7 @@ def test_off_purge_keeps_the_service_file(fence, capsys):
     assert json.loads(service_json().read_text()) == service.service_record(False)
 
 
+@pytest.mark.needs_localhost
 def test_moving_the_port_moves_the_plist_and_the_file(fence, capsys):
     """fence sets SESSIONTOOLS_SOUND_PORT to a free port: both follow it."""
     assert fence["port"] != sound.PORT
@@ -595,6 +621,7 @@ def test_moving_the_port_moves_the_plist_and_the_file(fence, capsys):
     assert plist_port() == json.loads(service_json().read_text())["port"] == fence["port"]
 
 
+@pytest.mark.needs_localhost
 def test_the_service_file_is_written_beside_the_plist_before_the_load(fence, capsys):
     """design 2.1: the file goes with the plist, before bootout/bootstrap."""
     seen = {}
@@ -603,12 +630,14 @@ def test_the_service_file_is_written_beside_the_plist_before_the_load(fence, cap
     assert seen == {"file": True}
 
 
+@pytest.mark.needs_localhost
 def test_the_service_file_never_lands_under_settings(fence, capsys):
     assert run(["on"], capsys)[0] == 0
     assert not settings.package_dir(settings.PACKAGES["session"]).exists()
     assert settings.services_dir().parent == settings.kit_root() / "tools"
 
 
+@pytest.mark.needs_localhost
 def test_off_with_no_file_writes_one_disabled(fence, capsys):
     assert not service_json().exists()
     rc, out, _ = run(["off"], capsys)
@@ -616,6 +645,7 @@ def test_off_with_no_file_writes_one_disabled(fence, capsys):
     assert json.loads(service_json().read_text())["enabled"] is False
 
 
+@pytest.mark.needs_localhost
 def test_a_failed_on_bootstrap_leaves_the_file_enabled(fence, capsys):
     fence["state"]["bootstrap_fail"] = 2
     assert run(["on"], capsys)[0] == 1
@@ -623,6 +653,7 @@ def test_a_failed_on_bootstrap_leaves_the_file_enabled(fence, capsys):
 
 
 @pytest.mark.parametrize("verb", ["on", "off"])
+@pytest.mark.needs_localhost
 def test_a_dry_run_prints_the_file_and_writes_none(fence, capsys, verb):
     rc, out, err = run([verb, "--dry-run"], capsys)
     assert rc == 0, out + err
@@ -633,6 +664,7 @@ def test_a_dry_run_prints_the_file_and_writes_none(fence, capsys, verb):
     assert not set(verbs(fence["calls"])) & CHANGING
 
 
+@pytest.mark.needs_localhost
 def test_off_dry_run_says_nothing_was_removed_or_written(fence, capsys):
     rc, out, _ = run(["off", "--dry-run", "--purge"], capsys)
     assert rc == 0
@@ -640,6 +672,7 @@ def test_off_dry_run_says_nothing_was_removed_or_written(fence, capsys):
                                              "launchctl verb that changes anything ran")
 
 
+@pytest.mark.needs_localhost
 def test_a_refused_on_writes_no_service_file(fence, capsys, monkeypatch):
     monkeypatch.setattr(service, "swiftc", lambda: None)
     rc, _, err = run(["on"], capsys)
@@ -653,6 +686,7 @@ def unwritable_services():
     settings.services_dir().write_text("not a folder\n")
 
 
+@pytest.mark.needs_localhost
 def test_a_failed_service_write_on_still_loads_the_engine_and_exits_1(fence, capsys):
     unwritable_services()
     rc, out, err = run(["on"], capsys)
@@ -666,6 +700,7 @@ def test_a_failed_service_write_on_still_loads_the_engine_and_exits_1(fence, cap
     assert service.plist_path().exists()
 
 
+@pytest.mark.needs_localhost
 def test_a_failed_service_write_on_off_still_boots_out_and_exits_1(fence, capsys):
     assert run(["on"], capsys)[0] == 0
     before = service_json().read_bytes()
@@ -696,6 +731,7 @@ def test_the_help_and_the_page_name_the_file_and_quote_the_failure_line():
 
 # --- status -------------------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_status_json_reports_binaries_plist_loaded_pid_and_pong(fence, capsys):
     rc, out, _ = run(["status", "--json"], capsys)
     s = json.loads(out)
@@ -712,6 +748,7 @@ def test_status_json_reports_binaries_plist_loaded_pid_and_pong(fence, capsys):
     assert s["pong"]["device"] == "MacBook Pro Speakers"
 
 
+@pytest.mark.needs_localhost
 def test_status_prints_the_new_log_and_points_at_an_old_one_only_while_it_exists(fence, capsys):
     """ST-263: the log line names ~/.sessionkit/tools/log; an old file at
     ~/Library/Logs/sessiontools adds one line naming it, text only."""
@@ -732,6 +769,7 @@ def test_status_prints_the_new_log_and_points_at_an_old_one_only_while_it_exists
     assert old.read_text() == "x\n"                             # never moved or deleted
 
 
+@pytest.mark.needs_localhost
 def test_status_text_names_a_stale_binary(fence, capsys):
     service.build()
     (service.bin_dir() / "sound-event.source-sha256").write_text("old\n")
@@ -780,6 +818,7 @@ def test_the_labels_are_the_kits_scheme_and_the_legacy_is_one_literal():
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
+@pytest.mark.needs_localhost
 def test_on_retires_the_old_label_then_a_rerun_does_nothing(fence, capsys, scenario):
     stand_in(fence, scenario)
     rc, out, err = run(["on"], capsys)
@@ -803,6 +842,7 @@ def test_on_retires_the_old_label_then_a_rerun_does_nothing(fence, capsys, scena
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
+@pytest.mark.needs_localhost
 def test_off_removes_either_form_then_a_rerun_does_nothing(fence, capsys, scenario):
     stand_in(fence, scenario)
     rc, out, err = run(["off"], capsys)
@@ -822,6 +862,7 @@ def test_off_removes_either_form_then_a_rerun_does_nothing(fence, capsys, scenar
 
 @pytest.mark.parametrize("verb", [["on", "--dry-run"], ["off", "--dry-run"]])
 @pytest.mark.parametrize("scenario", SCENARIOS)
+@pytest.mark.needs_localhost
 def test_a_dry_run_lists_the_retire_and_changes_nothing(fence, capsys, scenario, verb):
     stand_in(fence, scenario)
     before = set(fence["loaded"])
@@ -837,6 +878,7 @@ def test_a_dry_run_lists_the_retire_and_changes_nothing(fence, capsys, scenario,
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
+@pytest.mark.needs_localhost
 def test_status_names_a_stale_old_job_and_changes_nothing(fence, capsys, scenario):
     stand_in(fence, scenario)
     rc, out, _ = run(["status", "--json"], capsys)
@@ -851,6 +893,7 @@ def test_status_names_a_stale_old_job_and_changes_nothing(fence, capsys, scenari
         has_old(scenario)
 
 
+@pytest.mark.needs_localhost
 def test_status_names_an_old_plist_that_is_not_loaded(fence, capsys):
     service._write_plist(service.legacy_plist_path(), {"Label": service.LEGACY_LABEL})
     s = json.loads(run(["status", "--json"], capsys)[1])["legacy"]
@@ -859,6 +902,7 @@ def test_status_names_an_old_plist_that_is_not_loaded(fence, capsys):
     assert f"still there (plist {service.legacy_plist_path()})" in out
 
 
+@pytest.mark.needs_localhost
 def test_on_removes_an_old_plist_that_is_not_loaded_without_a_bootout(fence, capsys):
     service._write_plist(service.legacy_plist_path(), {"Label": service.LEGACY_LABEL})
     rc, out, err = run(["on"], capsys)
@@ -868,6 +912,7 @@ def test_on_removes_an_old_plist_that_is_not_loaded_without_a_bootout(fence, cap
     assert "would" not in out and f"retire remove {service.legacy_plist_path()}" in out
 
 
+@pytest.mark.needs_localhost
 def test_on_retires_the_old_engine_holding_the_port(fence, capsys):
     """The old-label engine holds the port: not a refusal, the retire frees it."""
     fence["loaded"].add(service.LEGACY_LABEL)
@@ -887,6 +932,7 @@ def test_on_retires_the_old_engine_holding_the_port(fence, capsys):
         ("bootout", legacy_target()))
 
 
+@pytest.mark.needs_localhost
 def test_on_still_refuses_a_foreign_holder_beside_the_old_job(fence, capsys):
     fence["loaded"].add(service.LEGACY_LABEL)                       # old job pid 4242, not us
     held = held_port(fence)
@@ -899,6 +945,7 @@ def test_on_still_refuses_a_foreign_holder_beside_the_old_job(fence, capsys):
     assert fence["loaded"] == {service.LEGACY_LABEL}
 
 
+@pytest.mark.needs_localhost
 def test_on_exits_1_when_the_old_job_will_not_go(fence, capsys, monkeypatch):
     fence["loaded"].add(service.LEGACY_LABEL)
     fence["state"]["stay_loaded"] = True
@@ -910,6 +957,7 @@ def test_on_exits_1_when_the_old_job_will_not_go(fence, capsys, monkeypatch):
 
 # --- build --------------------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_build_is_incremental_and_force_rebuilds(fence, capsys, tmp_path):
     dest = tmp_path / "out"
     rc, out, _ = run(["build", "--dest", str(dest)], capsys)
@@ -970,6 +1018,7 @@ def test_a_real_build_makes_both_binaries_from_the_packaged_sources(real_bins):
     assert r.returncode == 2 and "usage: sound-engine" in r.stderr
 
 
+@pytest.mark.needs_localhost
 def test_on_status_off_end_to_end_with_a_null_output_engine(fence, capsys, monkeypatch, real_bins,
                                                             tmp_path):
     """The double's bootstrap starts the plist's OWN ProgramArguments (plus

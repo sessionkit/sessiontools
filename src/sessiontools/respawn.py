@@ -29,7 +29,9 @@ It refuses rather than guesses, exit 2 with one line saying why:
 
 The pane runs `pane.pane_line(pane.pane_argv(entered, F))`, the derivation
 `session start` itself uses: placement flags off (a placed seat respawns IN
-PLACE) and bare first-message words moved to a new 0600 file F.
+PLACE) and bare first-message words moved to a new 0600 file F. When the
+record names an `inherit_file`, it is checked and passed again as
+`--inherit-file`; the plan shows its names, never a value.
 
 `--go` acts, on the caller's OWN pane only (super ruling 3: the ancestry
 check is the only guard against killing a neighbour, and it cannot hold for
@@ -46,7 +48,7 @@ another seat's pane, so `SID --go` on any other pane refuses). In order:
    tmux without `failed` degrades with one stderr line, and the respawn
    still runs.
 5. `exec` into `tmux respawn-pane -k`, the hand-off passed by `-e`, so the
-   respawned seat records the ORIGINAL entered line. Exec, because the pane
+   respawned seat records the ORIGINAL entered line and the pane's `@parent`. Exec, because the pane
    is about to be killed with this process in it.
 
 Exit codes: 0 the plan was printed (an own-pane `--go` does not return: it
@@ -67,7 +69,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sessiontools import settings
+from sessiontools import settings, tmux
 from sessiontools.listing import Row
 from sessiontools.procs import Proc
 
@@ -149,7 +151,6 @@ class World:
             from sessiontools import procs
             self.table = procs.table
         if self.panes is None:
-            from sessiontools import tmux
             self.panes = tmux.panes
         if self.model is None:
             from sessiontools import window
@@ -179,7 +180,9 @@ def socket_dir(environ: Mapping[str, str]) -> str:
 
 def socket_path(name: str, environ: Mapping[str, str]) -> str:
     """The resolved path of the `-L NAME` server: `/tmp` and `/private/tmp`
-    are one folder, so one server never splits in two."""
+    are one folder, so one server never splits in two.
+    An absolute NAME survives: os.path.join drops the folder before an absolute part.
+    """
     return os.path.realpath(os.path.join(socket_dir(environ), name))
 
 
@@ -294,6 +297,8 @@ class Plan:
     message_body: str | None = field(default=None, repr=False)
     message_file: str | None = None
     token: str | None = None
+    #: The inherit row: the recorded file's path and NAMES, never a value.
+    inherit: str = "none"
 
 
 def record_path(row: Row, environ: Mapping[str, str]) -> Path:
@@ -332,6 +337,28 @@ def read_dir(row: Row, environ: Mapping[str, str]) -> str:
         raise Refused(f"launch_dir {directory} is gone or not a directory: "
                       "the pane would start somewhere else")
     return directory
+
+
+def read_inherit_file_key(row: Row, environ: Mapping[str, str]) -> str | None:
+    """The record's `inherit_file` path, or None: no record, no key, or an
+    unreadable record. A key whose value is not one path is Refused."""
+    from sessiontools.start import record
+    try:
+        text = record_path(row, environ).read_text()
+        fields = record.parse_command(text)
+    except (OSError, ValueError):          # UnicodeError is a ValueError
+        return None
+    if "inherit_file" not in fields:
+        return None
+    value = fields["inherit_file"]
+    try:
+        words = shlex.split(value)
+    except ValueError:
+        words = []
+    if len(words) != 1 or not words[0]:
+        raise Refused(f"the record's inherit_file is not one path: {value}; "
+                      "respawning would start the seat without its inherited values")
+    return words[0]
 
 
 def entered_argv(line: str) -> list[str]:
@@ -400,7 +427,7 @@ def respawn_argv(socket: str, pane: str, directory: str, line: str,
                  env: Mapping[str, str]) -> list[str]:
     """The `tmux respawn-pane -k` call (design.md §4): the line as ONE
     argument, run in DIRECTORY, with the hand-off ENV passed by `-e`."""
-    argv = ["tmux", "-L", socket, "respawn-pane", "-k", "-t", pane, "-c", directory]
+    argv = ["tmux", *tmux.socket_flag(socket), "respawn-pane", "-k", "-t", pane, "-c", directory]
     for name, value in env.items():
         argv += ["-e", f"{name}={value}"]
     return argv + [line]
@@ -441,8 +468,22 @@ def plan(world: World, sid: str | None) -> Plan:
     else:
         new_file = None
         message = (f"{existing} (checked: ours, 0600)" if existing is not None else "none")
-    pane_line = _pane.pane_line(_pane.pane_argv(entered, new_file))
+    inherit = read_inherit_file_key(row, world.environ)
+    inherit_row = "none"
+    if inherit is not None:
+        from sessiontools.start.errors import LaunchError
+        try:
+            names = sorted(_pane.read_inherit_file(inherit))
+        except LaunchError as error:
+            raise Refused(f"the recorded inherit file's {error}") from None
+        inherit_row = f"{inherit} (checked: ours, 0600; names: {', '.join(names) or 'none'})"
+    pane_line = _pane.pane_line(_pane.pane_argv(entered, new_file, inherit))
     handoff = _pane.handoff_env(entered, directory)
+    # Read before the kill: SessionEnd clears the pane's @parent.
+    from sessiontools.start import parent as _parent  # lazy: it loads PyYAML
+    parent = (tmux.pane_option(target.socket, _parent.PARENT_OPTION) or {}).get(target.pane)
+    if parent:
+        handoff[_parent.PARENT_ENV] = parent
     return Plan(target=target, record=str(record_path(row, world.environ)), entered=line,
                 launch_dir=directory, pane_line=pane_line, message=message,
                 model=model_row(typed_model(entered), world.model(row)),
@@ -450,7 +491,7 @@ def plan(world: World, sid: str | None) -> Plan:
                 tmux_argv=respawn_argv(target.socket, target.pane, directory, pane_line,
                                        handoff),
                 message_body=_pane.message_text(words) if words else None,
-                message_file=new_file, token=token)
+                message_file=new_file, token=token, inherit=inherit_row)
 
 
 # ---------- 4-5. the act (--go) ----------------------------------------------------------------
@@ -517,7 +558,7 @@ def keep_failed_corpse(world: World, p: Plan) -> None:
     `failed` would stop a `;` batch before the respawn. A refusal degrades
     with one stderr line; the respawn still runs."""
     from sessiontools.start.placement import REMAIN_ON_EXIT
-    argv = ["tmux", "-L", p.target.socket, "set-option", "-p", "-t", p.target.pane,
+    argv = ["tmux", *tmux.socket_flag(p.target.socket), "set-option", "-p", "-t", p.target.pane,
             "remain-on-exit", REMAIN_ON_EXIT]
     try:
         result = world.run(argv)
@@ -535,8 +576,8 @@ def environment_lines(world: World, p: Plan) -> list[str]:
     not this caller's. The own pane's server is the ambient one, which is
     the server `placement.environment_warnings` asks. Advisory only."""
     try:
-        result = world.run(["tmux", "-L", p.target.socket, "display-message", "-p",
-                            "-t", p.target.pane, "#{session_name}"])
+        result = world.run(["tmux", *tmux.socket_flag(p.target.socket), "display-message",
+                            "-p", "-t", p.target.pane, "#{session_name}"])
     except (OSError, subprocess.TimeoutExpired):
         return []
     if result.returncode != 0:
@@ -573,7 +614,6 @@ def act(world: World, p: Plan) -> int:
           file=sys.stderr)
     sys.stdout.flush()
     sys.stderr.flush()
-    from sessiontools import tmux
     argv = [tmux.TMUX_BIN, *p.tmux_argv[1:]]
     try:
         # Past here this process is tmux, and then it is killed with the
@@ -600,6 +640,7 @@ def render(p: Plan) -> str:
         ("dir", p.launch_dir),
         ("pane line", p.pane_line),
         ("message", p.message),
+        *([("inherit", p.inherit)] if p.inherit != "none" else []),
         ("model", p.model),
         ("log", p.log),
         ("tmux", render_tmux(p.tmux_argv)),

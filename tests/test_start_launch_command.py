@@ -311,6 +311,7 @@ def only_session(tmp_path: Path) -> Path:
     return Path(found[0]).parent
 
 
+@pytest.mark.needs_host
 def test_a_direct_launch_records_the_line_and_the_logical_dir(tmp_path):
     link = tmp_path / "via-link"
     link.symlink_to(tmp_path / "work")      # launch_e2e makes work; the link follows
@@ -325,6 +326,7 @@ def test_a_direct_launch_records_the_line_and_the_logical_dir(tmp_path):
     assert "--session-id" not in fields["launch_command"]
 
 
+@pytest.mark.needs_host
 def test_a_stale_pwd_records_the_real_dir(tmp_path):
     result, _rec, work = launch_e2e(tmp_path, "scout", extra_env={"PWD": str(tmp_path)})
     assert result.returncode == 0, result.stderr
@@ -333,6 +335,7 @@ def test_a_stale_pwd_records_the_real_dir(tmp_path):
     assert os.path.samefile(shlex.split(fields["launch_dir"])[0], work)
 
 
+@pytest.mark.needs_host
 def test_a_keyed_tmux_launch_records_the_entered_line_in_the_pane(tmp_path):
     stub, _key_record = write_key_init_stub(tmp_path)
     result, rec, _work = tmux_launch_e2e(tmp_path, "--tmux-target", "eng", "--keyed", "scout",
@@ -347,6 +350,7 @@ def test_a_keyed_tmux_launch_records_the_entered_line_in_the_pane(tmp_path):
 
 # ---------- a fresh HOME: the record lands where the leaf rule says --------------
 
+@pytest.mark.needs_host
 def test_a_fresh_home_records_under_the_tools_state_sessions_leaf(tmp_path, monkeypatch):
     """ST-285 do-006 (A2): the record's session dir is the sessions LEAF
     (settings.sessions_root -> leaf_path, ST-288's rule), never a literal

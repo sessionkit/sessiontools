@@ -402,6 +402,7 @@ def test_a_crew_settings_without_a_status_line_keeps_the_kit_one(tmp_path, scrat
     assert "claude-code:" not in capsys.readouterr().err
 
 
+@pytest.mark.needs_host
 def test_a_live_launch_hands_claude_the_status_line_and_never_makes_dot_claude(tmp_path):
     home = tmp_path / "scratch-home"
     drop_in(home)

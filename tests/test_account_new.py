@@ -916,6 +916,7 @@ def e2e(tmp_path, monkeypatch) -> E2E:
     return E2E(tmp_path, monkeypatch)
 
 
+@pytest.mark.needs_host
 def test_sc2_new_runs_all_three_steps_end_to_end_on_stubs(e2e, capsys):
     token = synthetic_token()
     code, out, err = e2e.run(flow(token, 80), actor=paste)
@@ -935,6 +936,7 @@ def test_sc2_new_runs_all_three_steps_end_to_end_on_stubs(e2e, capsys):
     assert not list((reg.accounts_dir(home())).glob(f"{st.CONFIG_PREFIX}*"))
 
 
+@pytest.mark.needs_host
 def test_r4_the_preflight_folder_is_gone_and_never_held_a_token_piece(e2e):
     token = synthetic_token()
     code, _out, err = e2e.run(flow(token, 80), actor=paste)
@@ -950,6 +952,7 @@ def test_r4_the_preflight_folder_is_gone_and_never_held_a_token_piece(e2e):
     assert list(e2e.tmpdir.iterdir()) == []
 
 
+@pytest.mark.needs_host
 def test_l4_the_planted_variables_reach_neither_child(e2e):
     token = synthetic_token()
     code, _out, err = e2e.run(flow(token, 80), actor=paste)
@@ -961,6 +964,7 @@ def test_l4_the_planted_variables_reach_neither_child(e2e):
     assert pre["argv"][1:] == ["-p", u.PREFLIGHT_PROMPT, "--max-turns", "1"]
 
 
+@pytest.mark.needs_host
 def test_sc3_a_read_back_mismatch_aborts_with_8_and_registers_nothing(e2e, capsys):
     registry = reg.Registry()
     registry.add(reg.make_account("other", "other@example.com", ["file:~/x"]))
@@ -978,6 +982,7 @@ def test_sc3_a_read_back_mismatch_aborts_with_8_and_registers_nothing(e2e, capsy
     e2e.assert_nothing_holds(token, out, err, captured.out, captured.err)
 
 
+@pytest.mark.needs_host
 def test_a_failed_commit_is_saved_with_a_scrubbed_note(e2e, capsys):
     """passage's insert exits 0 when its git commit fails (design §1.2);
     the stub puts the token in git's message, which is scrubbed."""
@@ -990,6 +995,7 @@ def test_a_failed_commit_is_saved_with_a_scrubbed_note(e2e, capsys):
     e2e.assert_nothing_holds(token, out, err, captured.out, captured.err)
 
 
+@pytest.mark.needs_host
 def test_a_failed_insert_is_8_with_passages_stderr_scrubbed(e2e, capsys):
     e2e.passage.mode("insert-fail")
     token = synthetic_token()
@@ -1000,6 +1006,7 @@ def test_a_failed_insert_is_8_with_passages_stderr_scrubbed(e2e, capsys):
     e2e.assert_nothing_holds(token, out, err, captured.out, captured.err)
 
 
+@pytest.mark.needs_host
 def test_a_hung_insert_is_ended_and_its_good_entry_read_back_and_registered(e2e, capsys):
     """N2 (§4, round 3): the stub writes the entry, then hangs as a commit
     hook would. The timeout ends passage's process group, and the entry it
@@ -1024,6 +1031,7 @@ def test_a_hung_insert_is_ended_and_its_good_entry_read_back_and_registered(e2e,
     e2e.assert_nothing_holds(token, out, err, captured.out, captured.err)
 
 
+@pytest.mark.needs_host
 def test_a_failed_preflight_on_stubs_saves_nothing(e2e):
     token = synthetic_token()
     code, _out, err = e2e.run(flow(token, 80) + [{"op": "preflight", "reply": "no", "code": 1}],
@@ -1033,6 +1041,7 @@ def test_a_failed_preflight_on_stubs_saves_nothing(e2e):
     assert list(e2e.tmpdir.iterdir()) == []
 
 
+@pytest.mark.needs_host
 def test_new_s_own_exit_ends_the_sign_in_with_4_and_saves_nothing(e2e):
     from test_account_setuptoken import Ink, waiting_screen
 
@@ -1052,6 +1061,7 @@ def test_new_s_own_exit_ends_the_sign_in_with_4_and_saves_nothing(e2e):
     assert not registry_path().exists()
 
 
+@pytest.mark.needs_host
 def test_a_screen_taller_than_the_terminal_ends_the_run_with_4(e2e):
     steps = [{"op": "write", "data": b64("".join(f"row {i}\r\n" for i in range(40)))},
              {"op": "ready"}, {"op": "hang"}]

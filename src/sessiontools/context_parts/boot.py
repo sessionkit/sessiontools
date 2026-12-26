@@ -41,6 +41,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from sessiontools.agent_name import plain_agent_name
 from sessiontools.context_parts import slash_context
 from sessiontools.context_parts.slash_context import Snapshot
 from sessiontools.context_parts.transcript import (
@@ -351,9 +352,10 @@ def _timeline(path: Path) -> _Timeline:
                 continue
             kind = rec.get("type")
             if kind == "agent-name" and isinstance(rec.get("agentName"), str):
-                t.identity = t.identity or rec["agentName"].strip() or None
+                t.identity = t.identity or plain_agent_name(rec["agentName"].strip()) or None
             elif kind == "agent-setting" and isinstance(rec.get("agentSetting"), str):
-                t.identity = t.identity or rec["agentSetting"].strip() or None
+                t.identity = (t.identity
+                              or plain_agent_name(rec["agentSetting"].strip()) or None)
             elif kind == "assistant":
                 msg = rec.get("message")
                 if not isinstance(msg, dict):

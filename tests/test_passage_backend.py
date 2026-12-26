@@ -412,6 +412,7 @@ printf '%s' "${GH_TOKEN-UNSET}" > "$RECORD_DIR/token"
 TOUCH_NOTICE = f"passage:{ENTRY} -- age may ask for Touch ID or a key touch"
 
 
+@pytest.mark.needs_host
 def test_a_launch_says_age_may_wait_before_passage_runs(passage, tmp_path):
     """A real `session start` run, at a terminal, of an agent declaring a
     `passage:` secret: the vendor gets the value, no output carries it, and

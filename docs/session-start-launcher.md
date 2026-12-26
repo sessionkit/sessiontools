@@ -11,7 +11,9 @@ are the first message.
 - `session start --list-agents`: the agents it can start.
 - `session start --dry-run AGENT`: what would run. It launches nothing.
 - `session start --in-tmux AGENT`: in a new tmux window, not in place
-  (from outside tmux, in session `agents`).
+  With no target, `--project` or agent-file session, the window goes in
+  the seat's own session (its claim's name), created if missing, inside
+  tmux or out.
 - `session start AGENT review the auth`: the words after AGENT are the
   first message.
 - Flags go BEFORE the agent name.
@@ -23,7 +25,8 @@ are the first message.
 - Exit codes: 0 ok, 1 launch failed (a [required context
   generator][required] that failed among them), 2 usage or a refusal, 3
   the agent is already held (see [the front door][door], and [the
-  default seat][seat] for `session start claude`).
+  default seat][seat] for `session start claude`). With `--wait`: 4 a
+  dialog before the session, 5 a slow start, 6 the pane closed or died.
 
 ## Where agent files live
 
@@ -39,14 +42,19 @@ are the first message.
 - Every session's directory is `<sid>/` in the `sessions` leaf
   (`session path sessions SID`), whatever its agent; `$SESSIONS_DIR`
   overrides.
-- A named agent reaches Claude Code as a one-agent plugin and as an
-  `--add-dir` copy at `.claude/agents/NAME.md`, which reads by the plain
-  name. That copy leaves out `hooks`, `mcpServers` and `permissionMode`:
-  the plugin copy never honoured them, so the seat behaves as it did before.
-- With Claude Code's `project` setting source off
-  (`--setting-sources ""`), a named agent keeps the scoped
-  `session-agent-NAME:NAME` name, and only the shipped status line's
-  strip shows it plain.
+- A named agent reaches Claude Code as a one-agent plugin only, passed
+  with `--plugin-dir`. Claude Code scopes a plugin agent, so the seat
+  reports its agent as `session-agent-NAME:NAME`. The shipped status
+  line, `session list` (and its `--json`) and the context timeline strip
+  that one scope and show the plain name; another plugin's scope is left
+  as it is.
+- The launcher does not pass the carrier dir as `--add-dir`. From Claude
+  Code 2.1.326, `--add-dir` shows the trust prompt for a folder you have
+  not trusted yet, and the carrier is a new folder every launch, so every
+  seat would stop at that prompt. The `--add-dir` copy at
+  `.claude/agents/NAME.md` is no longer written: nothing reads it without
+  the flag. An `add-dir:` the agent file declares under `claude:` is
+  passed as before.
 
 ## Flags
 
@@ -64,7 +72,11 @@ are the first message.
   of the agent name.
 - `--seat SEAT`: the seat this session takes (for example
   `web+reviewer`), written to the session's settings at birth so
-  `session settings` reads the seat's layer.
+  `session settings` reads the seat's layer. On a hand launch the seat
+  is also the claim, and the session is told who it is (see [a seat for
+  a role][role]).
+- `--subscribe BOX`: subscribe the session to BOX from its birth.
+  Repeat it for more boxes (see [a seat for a role][role]).
 - `--directory DIR`: run the session in DIR. It beats the agent's
   `start: directory:`, which beats the directory you typed it in.
 - `--first-message-file-over BYTES`: carry a first message longer than
@@ -78,22 +90,85 @@ are the first message.
 
 - `--in-tmux` places the session in a new tmux window instead of
   exec-ing in place. (Not `--tmux`: claude owns that flag.)
+- **The session** is the first of: `--tmux-target SESSION[:WINDOW]`;
+  `--project P` (dots and colons made `_`; it implies `--in-tmux`); the
+  agent file's `start: tmux: session: NAME`; the seat's name (its
+  claim's; a plain session with no seat takes the vendor's name). This
+  holds inside tmux or out, and a missing session is created. The
+  caller's current session and `agents` are not defaults.
 - `--tmux-target SESSION[:WINDOW]` implies `--in-tmux`. SESSION is
-  matched by exact name. The window is named exactly the agent unless
-  WINDOW is given: `--tmux-target work reviewer` gives window
-  `reviewer`.
+  matched by exact name.
+- **The window:** a typed WINDOW is used as given:
+  `--tmux-target work:review reviewer` gives window `review`. With none,
+  the name is the agent's (the vendor's for a plain session) when the
+  launch will take the seat's claim, else the work folder's name. A name
+  the start chooses is unique in its session (`reviewer`, `reviewer-2`).
+  A session the start creates holds the agent as its first window, with
+  no shell beside it.
 - The old `--window-name` is gone (since 2030-12-08): to name the window
   yourself, write `--tmux-target SESSION:WINDOW`.
 - `--switch` moves the tmux client to the new window; `--no-switch`
   never does, even from an interactive terminal inside tmux.
-- Outside tmux, with no SESSION given, the window goes in session
-  `agents`. It is created (detached) if it is missing and reused if it
-  exists, and the agent's window is made its current one. The line it
-  prints ends with how to reach it: `attach: tmux attach -t agents`.
-  `--dry-run` says which session it would use and touches no tmux.
+- `--wait` waits until the window's session starts, and says how it went
+  on one line: exit 0 up; 4 a dialog before the session (the trust
+  dialog or the MCP approval, named with the keys that answer it, none
+  sent); 5 a slow start (no sign of it after 60 s); 6 the pane closed or
+  died first. An agent runs it as a background task: its exit wakes it.
+  See [the up hook](session-info-hook.md#the-up-hook).
+- `--trust` (or `start: trust: true`) answers Claude Code's trust dialog
+  in the window it placed, and waits as `--wait` does. When the dialog
+  names the window's own folder (its real path, compared whole), it
+  sends Down, reads the pane until the cursor is on "Yes, I trust this
+  folder", then Enter; it never sends Enter on a guess. It writes no
+  byte of `~/.claude.json`. If it cannot (another folder, tmux took no
+  keys, the cursor never reached Yes, the dialog still there after the
+  answer), it exits 4 and says why. In a folder inside a repository, or
+  in a linked worktree, newer versions of Claude Code ask for the whole
+  repository: that is more than you asked for, so it exits 4 there too. Only with `--in-tmux`,
+  `--tmux-target` or `--project`, and a claude session. `--dry-run`
+  shows a `trust:` line.
+- **The server is the realm's,** not the one you are in: the `session`
+  settings `tmux.realm` (unset: the login name) and `tmux.socket`
+  (unset: the account's default server). An untagged server is tagged
+  `@realm`; a down one is booted and tagged in the same call.
+- **A server that is not yours is refused,** exit 2, with no window: one
+  another account owns (`runs as USER, and a pane there runs as USER`;
+  the line says to start it as USER), or one tagged for another realm
+  (`is tagged for realm OTHER, not realm NAME`). A dry run is refused
+  the same way.
+- **The attach line.** When the caller is outside tmux, the line the
+  start prints ends with how to reach the window:
+  `attach: tmux attach -t '=SESSION:'`. The target is quoted because zsh
+  reads a bare word starting with `=` as a command's path. When
+  `tmux.socket` names another server than "default", `-S PATH` or
+  `-L NAME` follows `tmux`.
+- **The parent** is who started the session: `--parent ADDRESS` (only
+  with a placement); else the address of the caller's own live session;
+  else what `message address` answers in the caller's environment; else
+  the placer has none. A parent it finds is set as the new pane's
+  `@parent` and handed to the pane's launch. With none handed, that
+  launch takes the pane's `@parent`, else looks again from the pane's
+  environment.
+- **The address** is the launch's own mail address. The pane's launch
+  sets the pane's `@address`, and writes `address` and `parent`, each
+  when there is one, into the session's `settings/session.json`. For
+  when the pane options are cleared, see
+  [the clear hook](session-info-hook.md#the-clear-hook).
+- **A placement dry run** prints `realm:`, `parent:` and `address:`
+  lines. It reads from tmux but changes nothing there: it tags and boots
+  no server and opens no window. For a keyed launch with no claim, as an
+  example:
+
+  ```text
+  realm:    admin (default, tagged admin)
+  parent:   pat@hub.example.ts.net  (the caller's address)
+  address:  SID@HOST (the session id is minted at launch)
+  ```
+
 - **The window runs the line you typed.** It runs `session start` again,
-  with `--in-tmux`, `--tmux-target`, `--switch` and `--no-switch` taken
-  off, in the folder you typed it in. `tmux display -p
+  with `--in-tmux`, `--tmux-target`, `--project`, `--parent`,
+  `--switch`, `--no-switch` and `--wait` taken off, in the folder you
+  typed it in. `tmux display -p
   '#{pane_start_command}'` shows it, and `tmux respawn-pane -k` starts a
   fresh session from it. Nothing is written to a launch script.
 - **Message words stay out of `ps`.** Words typed after the agent name go
@@ -119,6 +194,7 @@ are the first message.
   ```bash
   tmux set-environment -g AGENTS_DIR /x
   ```
+
 - **A window that fails stays open** with its error and tmux's `Pane is
   dead (status N)`: a launch refused in the window (exit 3), or a shell
   that cannot find `session` (status 127). A window whose session exits
@@ -145,6 +221,52 @@ are the first message.
   described above.
 - `--dry-run` shows the title line in the launch script it prints.
 
+## A seat for a role
+
+A role seat, such as a project's maintainer, is started by hand or by a
+job, with no spawner to name it. `--seat S` on a hand launch (no claude
+`-n`/`--name`) does four things:
+
+- **The claim is the seat's:** `holders/S.json`. A second start for `S`
+  is refused, exit 3, naming the holder. `session list` shows the seat.
+  The claim records the agent the seat runs.
+- **`SESSION_SEAT=S`** reaches the context generators and the session.
+- **`EMAIL=S@HOST`** too, when `S` holds a plus (`project+role`): the
+  address sessionmail takes as the seat's own. `HOST` is this host's
+  short name. Both are set after the agent file's own `environment:`,
+  so the flag wins.
+- **A git identity,** for a plus seat: the launch writes `<session
+  dir>/gitconfig`, 0600, and exports it as `GIT_CONFIG_GLOBAL`. The file
+  includes your own global config (`~/.config/git/config`, or the one
+  under `XDG_CONFIG_HOME`, then `~/.gitconfig`) and sets `[user]` to
+  `S <S@HOST>`. An agent file that sets `GIT_CONFIG_GLOBAL` itself keeps
+  its own, and no file is written.
+
+`--subscribe BOX` sets `SESSIONMAIL_SUBSCRIBE` to the agent file's own
+value (`environment: variables:`) with the boxes added, each name once,
+before the launch copies the list into the session's settings. With the
+flag, a value your shell handed down or a sourced file set is replaced:
+the dry run prints the whole list. A box with a comma or a space is
+refused, exit 2.
+
+- **A spawner's launch is as before.** With claude's `-n` there is no
+  claim, no `SESSION_SEAT`, no `EMAIL` and no git config from `--seat`:
+  a spawner names and equips its own seats.
+  `--subscribe` works on any launch.
+- **The seat commits as itself.** A launch replaces an AI committer in
+  its environment (`GIT_COMMITTER_NAME`) with the human's, unless the
+  store opted in (`commit_as`, which the spawner reads). A config file
+  is not an environment committer, so that rule does not reach it: a hand
+  launch with a plus seat commits as `S`, whatever its store says.
+  Whoever typed `--seat` named the committer.
+- **A resume** takes the seat's claim and nothing else here, and
+  `--subscribe` beside a resume is refused, exit 2: a resume has no
+  birth.
+- **A seat named like an agent** (`--seat scout`) shares that agent's
+  claim file. Name a seat `project+role`.
+- `--dry-run` prints a `claim:` line naming the seat and its file, and
+  every export in the launch script.
+
 ## The front door: one holder
 
 - A hand launch (no claude `-n`/`--name`) of an agent that a live Claude
@@ -170,6 +292,11 @@ are the first message.
   window stays open showing why. A dry run, a
   spawner's `-n` launch and a launch beside a holder with
   `--allow-second-holder` take no claim.
+- **A seat's claim:** a hand launch that names a seat (`--seat S`) is
+  claimed under the seat, `holders/S.json`, in place of the agent. Two
+  starts for one seat give one holder. Two seats of one agent hold
+  nothing of each other's, and neither holds the agent (see [a seat for
+  a role][role]).
 - **Fail open, loudly:** when the process table or the claim cannot be
   read, the lock stays busy for 10 s, or the claim cannot be written,
   the launch goes ahead with one stderr line saying so. Only a measured
@@ -186,9 +313,8 @@ it means for you, shadowing included, is in
 [the default seat][seat-user]. This section covers how it is decided.
 
 - **The order:**
-  1. The gates, before anything is locked or written: macOS (sessionmail
-     cannot yet read Linux start times), then `message box path claude`,
-     given 5 s.
+  1. The gate, before anything is locked or written: `message box path
+     claude`, given 5 s.
      Exit 2 means the box is missing; no `message`, a timeout or any
      other exit means it could not be checked.
   2. Under the seat's lock, who holds it: a live claim first, then a
@@ -247,7 +373,7 @@ meets the seat's own check, never [the front door][door] alone. The
 front door misses a holder that has claimed the seat but not yet
 started.
 
-- The gates decide only the line. A failed gate is followed by a
+- The gate decides only the line. A failed gate is followed by a
   check that reads and writes nothing.
 - **Free:** it takes the seat under the lock, gate or no gate.
 - **Held:** a hand launch is refused, exit 3, with the front door's line.
@@ -259,7 +385,7 @@ started.
 
 ### The lines
 
-Each is one stderr line after `session start: `; the exit code does not
+Each is one stderr line after `session start:` and a space; the exit code does not
 change. HOLDER reads like `session 37f09460-1111-2222-3333-444455556666
 (pid 78996, tmux %4, live 23m)`, or `a session (id not known yet)` before
 the id is.
@@ -270,7 +396,6 @@ the id is.
 | `HELD` | a live session holds it | `starting plain: the default seat claude is held by HOLDER, so this session will NOT hear Delta messages or calls; that one does` |
 | `NO_BOX` | box `claude` is missing | `starting plain: box claude is missing, so this session will NOT hear Delta messages or calls; repair: message setup --box claude` |
 | `UNBOXED` | the box could not be checked | `starting plain: could not check box claude (WHY), so this session will NOT hear Delta messages or calls` |
-| `LINUX` | not macOS | `starting plain: the default seat claude is macOS-only for now: sessionmail cannot yet read Linux start times, so this session will NOT hear Delta messages or calls` |
 | `UNSURE` | the holder could not be checked | `starting plain: could not check who holds the default seat claude (WHY), so this session will NOT hear Delta messages or calls` |
 | `RESUMED` | `session start - --resume ID` of a session born as the seat | `resuming plain: session 37f09460 was started as claude, the default seat, and a resume through '-' does not take it, so this session will NOT hear Delta messages or calls; 'session start claude --resume ID' takes it back while it is free`; when the seat is held, the tail is `the default seat claude is held now by HOLDER` |
 | named, cannot hear | a named launch took the seat but a gate failed | `this session is claude and holds the default seat, but cannot hear yet:` then the gate's reason (`may not hear yet` when the box only could not be checked) |
@@ -383,7 +508,7 @@ them in the `claude-code` settings tool:
   command lists it with the layer and file of each value; the launch
   record names the file.
 - Only `model`, `effortLevel`, `statusLine`, `autoCompactWindow`,
-  `idleCompaction` and `tui` are passed on. Any other key gets one stderr
+  `idleCompaction`, `tui` and `enabledPlugins` are passed on. Any other key gets one stderr
   line, `claude-code: KEY (from FILE) not rendered in v1`, and is dropped.
 - `autoCompactWindow` (100000 to 1000000 tokens) and `idleCompaction`
   (`true` or `false`) are passed on only when a layer sets them; unset,
@@ -839,6 +964,7 @@ plan = prepare(parse_args(["--dry-run", "AGENT"]))
 [cache]: list-snapshot-cache.md
 [door]: #the-front-door-one-holder
 [required]: #context-generators-a-required-entry
+[role]: #a-seat-for-a-role
 [seat]: #the-default-seat-one-per-host
 [seat-user]: session.md#the-default-seat
 [upgrading]: settings.md#upgrading-from-010

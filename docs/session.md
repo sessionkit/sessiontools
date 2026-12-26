@@ -17,6 +17,7 @@ switch, closing idle seats and saying a seat has settled).
 - `context`: how full a seat's context window is, and what filled it
 - `ledger`: every file a session read and every command it ran, with the
   tokens each put in the window
+- `card`: one session's hard numbers as `session-card/1` JSON
 - `commands`: the Bash commands a seat's sessions ran, cut down to the
   programs
 - `start`: launch a session from an agent file; see [session start][start]
@@ -30,6 +31,11 @@ switch, closing idle seats and saying a seat has settled).
   [the busy sound][busy] and [the sound engine][engine]
 - `operator`: who seats ask and who is privileged, one line of JSON; see
   [operator and privileged seats][operator]
+- `maintainer`: sessionkit's side of a store's maintainer seat: the verbs
+  atom's hook files run (`changed STORE on|off` sets the seat up or takes
+  it down), the install that links them and the agent file, and `wake`,
+  the agent file's generator; see
+  [the maintainer seat's hooks][maintainer]
 - `statusline`: Claude Code's status line, from one source in
   sessiontools; see [the status line][status-line]
 - `pane-state`: each seat's BUSY / FREE / UNKNOWN on its tmux pane; see
@@ -84,6 +90,15 @@ switch, closing idle seats and saying a seat has settled).
 
   ```sh
   session ledger --short
+  ```
+
+- `session card [SEAT] [--since ISO] [--until ISO]`: one session's
+  tokens, turns, times and context as JSON; every figure is exact except
+  the price estimate. `--since` and `--until` are UTC, as the transcript
+  writes them. Exit 1: no transcript, or no responses in the window.
+
+  ```sh
+  session card c3a7
   ```
 
 - `session commands [TARGET] [--count|--raw|--json] [--since WHEN]
@@ -161,6 +176,18 @@ switch, closing idle seats and saying a seat has settled).
   session operator
   ```
 
+- `session maintainer privileged|changed STORE on|off|seat-status
+  STORE|install [--dry-run]|wake`: `privileged`, `changed` and
+  `seat-status` are what atom's hook files run; `changed STORE on|off`
+  sets a store's maintainer seat up or takes it down; `install` links
+  those files into atom's hooks folder, and the maintainer's agent folder
+  where `session start` finds it; `wake`, the agent file's generator,
+  hands the seat's times to `atom store maintainer wake` and runs it.
+
+  ```sh
+  session maintainer install --dry-run
+  ```
+
 - `session statusline install|check|sample`: `check` reads only, and says
   what the kit layer holds and what overrides it.
 
@@ -193,6 +220,9 @@ switch, closing idle seats and saying a seat has settled).
 - `session reap [--idle DURATION] [--json] [--yes] [SHORT ...]`: the
   default limit is 1h. A dry run unless `--yes`; CLOSE only when the
   seat's task is done.
+- `session reap --class idle [--yes] [--nudge] [--now SHORT]`: role seats
+  only, those whose own settings carry `idle.close_min`, judged by their
+  park and their idle time ([closing a role seat][reap-idle]).
 
   ```sh
   session reap --idle 2h
@@ -327,8 +357,6 @@ it.
 - **Cannot hear:** the start runs plain and its one line says why. A
   bare start never takes the seat when it could not hear:
   - box `claude` is missing, and the line names the repair;
-  - not macOS: the default seat is macOS-only for now, because sessionmail
-    cannot yet read Linux start times;
   - the box or the holder could not be checked.
 - The repair for a missing box:
 
@@ -687,12 +715,14 @@ nothing would write its file; `declare` does.
 [busy]: busy-sound-hook.md
 [engine]: sound-engine-agent.md
 [operator]: operator-privileged-seats.md
+[maintainer]: session-maintainer.md
 [status-line]: status-line-script.md
 [pane-state]: pane-state-signal.md
 [default-model]: default-model.md
 [cache]: list-snapshot-cache.md
 [park]: session-park.md
 [reap]: session-reap.md
+[reap-idle]: session-reap-idle.md
 [respawn]: session-respawn.md
 [completion]: shell-completion.md
 [state-paths]: tools-state-paths.md

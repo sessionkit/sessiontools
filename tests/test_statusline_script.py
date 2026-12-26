@@ -581,6 +581,7 @@ def _sandbox_prefix() -> tuple[str, ...] | None:
     return None
 
 
+@pytest.mark.needs_localhost
 def test_renders_inside_a_no_network_sandbox(base):
     """The kernel says no to every socket, and the line still renders. A
     canary proves the sandbox really denies before the render counts."""

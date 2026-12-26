@@ -495,10 +495,11 @@ def test_the_tail_runs_git_with_no_optional_locks(tmp_path):
         return subprocess.CompletedProcess(args, 0, "", "")
     reap.tail(tmp_path, git=fake)
     assert seen == [["status", "--porcelain", "--untracked-files=normal",
-                     "--ignore-submodules=none", "--", "."]]
+                     "--ignore-submodules=all", "--", "."]]
     import inspect
     src = inspect.getsource(reap._git)
     assert '"--no-optional-locks"' in src and '"GIT_OPTIONAL_LOCKS": "0"' in src
+    assert '"core.fsmonitor=false"' in src
 
 
 # --- render and the verb -----------------------------------------------------------------

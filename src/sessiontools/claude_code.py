@@ -40,7 +40,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from sessiontools.agent_name import plain_agent_name
+
 HARNESS = "claude-code"
+PI_HARNESS = "pi"
 
 #: The three states, in our words (`Session.state`).
 BUSY = "busy"
@@ -51,11 +54,25 @@ STATES = (BUSY, IDLE_WITH_CHILDREN, IDLE)
 #: Where the sidecars live. The same rule every reader already used:
 #: `SESSION_SIDECAR_DIR`, else `~/.claude/sessions`.
 SIDECAR_DIR_ENV = "SESSION_SIDECAR_DIR"
+PI_SIDECAR_DIR_ENV = "SESSION_PI_SIDECAR_DIR"
 
 
 def sidecar_dir(env: dict[str, str] | None = None) -> Path:
     env = os.environ if env is None else env
     return Path(env.get(SIDECAR_DIR_ENV) or (Path.home() / ".claude" / "sessions"))
+
+
+def pi_sidecar_dir(env: dict[str, str] | None = None) -> Path:
+    """The pi seats' sidecars: `SESSION_PI_SIDECAR_DIR`, else `pi-sidecars/`
+    in the state leaf (`settings.state_root`). A pi seat's own extension
+    writes them, in Claude Code's sidecar shape, where the launcher tells
+    it by `SESSION_PI_SIDECAR_DIR`; never in Claude Code's own folder,
+    which Claude Code owns and cleans (pi seats design, 2026-12-17)."""
+    env = os.environ if env is None else env
+    if env.get(PI_SIDECAR_DIR_ENV):
+        return Path(env[PI_SIDECAR_DIR_ENV])
+    from sessiontools import settings
+    return settings.state_root(env) / "pi-sidecars"
 
 
 @dataclass(frozen=True)
@@ -140,7 +157,8 @@ def mark_current(s: Session, env: dict[str, str] | None = None) -> bool:
 
 
 def _read(path: Path, env: dict[str, str] | None = None,
-          procs: _Table | None = None) -> Session | None:
+          procs: _Table | None = None,
+          harness: str = HARNESS) -> Session | None:
     """One sidecar -> one Session, or None when it is not one: unreadable,
     not JSON, not a dict, or missing the two fields a verdict needs. A busy
     sidecar with a mark that counts, whose process is live, is `idle with
@@ -173,13 +191,14 @@ def _read(path: Path, env: dict[str, str] | None = None,
             ended = None
     return Session(
         id=sid,
-        harness=HARNESS,
+        harness=harness,
         busy=busy,
         updated_at=updated_at,
         pid=pid,
         cwd=data.get("cwd") if isinstance(data.get("cwd"), str) else None,
         name=data.get("name") if isinstance(data.get("name"), str) else None,
-        agent=data.get("agent") if isinstance(data.get("agent"), str) else None,
+        agent=(plain_agent_name(data["agent"]) if isinstance(data.get("agent"), str)
+               else None),
         raw_status=status if isinstance(status, str) else None,
         path=path,
         proc_start=proc_start,
@@ -203,12 +222,16 @@ def sessions(env: dict[str, str] | None = None,
     directory that is missing or unreadable is an empty list, not an
     error: no harness here is a fact, not a fault. PROCS, the process
     table, is read (once) only if a busy sidecar has a turn-ended mark."""
-    try:
-        paths = sorted(sidecar_dir(env).glob("*.json"))
-    except OSError:
-        return []
     table = _Table(procs)
-    found = [s for s in (_read(p, env, table) for p in paths) if s is not None]
+    found: list[Session] = []
+    for folder, harness in ((sidecar_dir(env), HARNESS),
+                            (pi_sidecar_dir(env), PI_HARNESS)):
+        try:
+            paths = sorted(folder.glob("*.json"))
+        except OSError:
+            continue
+        found.extend(s for s in (_read(p, env, table, harness) for p in paths)
+                     if s is not None)
     return sorted(found, key=lambda s: s.updated_at, reverse=True)
 
 
@@ -349,12 +372,42 @@ def command_words(command: str | None) -> list[str]:
     return [base, *argv[1:]]
 
 
+#: Long-lived daemons Claude Code starts for itself, each under a `sh -c`
+#: wrapper that ties it to claude's stdin (`exec 3<&0; "$@" & watcher=$!;
+#: (read -r _ <&3; kill 0) & ...`). The wrapper is a DIRECT child of claude,
+#: so it read as a tool shell and its daemon as work, and a seat that ran
+#: one was BUSY for as long as it lived. Each entry: the daemon's command
+#: word and the words that end its argv. Measured: git's file watcher,
+#: `git -c ... fsmonitor--daemon run`, up 1d09h under one seat.
+HARNESS_DAEMONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("git", ("fsmonitor--daemon", "run")),
+)
+
+
+def is_harness_daemon(command: str | None) -> bool:
+    """COMMAND runs one of HARNESS_DAEMONS, or is the `sh -c` wrapper (or
+    its stopper subshell, which `ps` shows with the wrapper's argv) around
+    one: its argv ends with the daemon's words, after a word whose basename
+    is the daemon's command word. A Bash tool call that runs the same daemon
+    never matches: its argv ends with Claude Code's own `pwd -P >| …`."""
+    argv = (command or "").split()
+    for word, tail in HARNESS_DAEMONS:
+        n = len(tail)
+        if (len(argv) > n and tuple(argv[-n:]) == tail
+                and any(_base(arg) == word for arg in argv[:-n])):
+            return True
+    return False
+
+
 def is_tool_shell(command: str | None) -> bool:
     """`<bash|zsh|sh|dash> … -c …`: how Claude Code runs a Bash tool call.
     Deliberately loose: any short-option cluster with a `c` before the
-    first operand, not the `shell-snapshots` path."""
+    first operand, not the `shell-snapshots` path. Not the wrapper around
+    a harness daemon (`is_harness_daemon`): that is Claude Code's own."""
     argv = (command or "").split()
     if not argv or _base(argv[0]) not in SHELLS:
+        return False
+    if is_harness_daemon(command):
         return False
     for arg in argv[1:]:
         if arg.startswith("--"):
@@ -379,13 +432,15 @@ def _is_listener(words: list[str], tokens: tuple[tuple[str, ...], ...]) -> bool:
     return any(tuple(words[:len(t)]) == t for t in tokens)
 
 
-def _text(words: list[str]) -> str:
-    return " ".join(words)[:WHY_WIDTH]
+def _text(words: list[str], whole: bool = False) -> str:
+    text = " ".join(words)
+    return text if whole else text[:WHY_WIDTH]
 
 
 def sort_tool_shell(pid: int, table: dict, kids: dict[int, list[int]],
                     tokens: tuple[tuple[str, ...], ...],
-                    also_listener: Callable[[list[str]], bool] | None = None) -> str | None:
+                    also_listener: Callable[[list[str]], bool] | None = None,
+                    whole: bool = False) -> str | None:
     """None when the tool shell PID is a LISTENER (at least one listener
     under it and no work); else the text of its first work command.
     ALSO_LISTENER, a predicate on a process's command words, names one more
@@ -412,13 +467,13 @@ def sort_tool_shell(pid: int, table: dict, kids: dict[int, list[int]],
         if words[0] in SHELLS:
             if any(k in table for k in kids.get(child, [])):
                 continue
-            return _text(words)
+            return _text(words, whole)
         if _is_listener(words, tokens) or (also_listener is not None and also_listener(words)):
             listener = True
         elif words[0] in NEUTRAL:
-            neutral = neutral or _text(words)
+            neutral = neutral or _text(words, whole)
         else:
-            return _text(words)
+            return _text(words, whole)
     if listener:
         return None
     return neutral or "shell, nothing under it"

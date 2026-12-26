@@ -117,7 +117,7 @@ def _flags(*path: str) -> list[str]:
 CASES = [
     (("",), [*cli.HANDLERS, "--help"]),
     (("so",), ["sound"]),
-    (("ma",), []),  # `mail` is retired: never offered
+    (("ma",), ["maintainer"]),  # `mail` is retired: never offered
     (("sound", ""), ["engine", *busy.EVENTS, *_flags("sound")]),
     (("sound", "engine", ""), ["build", "on", "off", "status", "--help"]),
     (("sound", "engine", "b"), ["build"]),
@@ -240,6 +240,7 @@ print -r -- "$out"
 
 
 @needs_zsh
+@pytest.mark.needs_host
 def test_a_real_zsh_tab_completes_sub_verbs(scripts, cwd, tmp_path):
     out = _zpty_tab(scripts["zsh"], cwd, tmp_path, "session sound engine ", "status")
     for word in ("build", "on", "off", "status"):
@@ -247,6 +248,7 @@ def test_a_real_zsh_tab_completes_sub_verbs(scripts, cwd, tmp_path):
 
 
 @needs_zsh
+@pytest.mark.needs_host
 def test_a_real_zsh_tab_completes_a_directory(scripts, cwd, tmp_path):
     """Inside a real completion widget: _files needs the options the
     completion system sets, so the adapter must not reset them."""

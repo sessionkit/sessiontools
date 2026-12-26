@@ -1013,11 +1013,18 @@ func defaultOutputName() -> String {
 }
 
 func connectSource(_ e: AVAudioEngine, _ node: AVAudioNode, _ fmt: AVAudioFormat) throws {
+    // connectNode is in the macOS 27 SDK only: `#available` checks the OS at
+    // run time, but an older SDK (Xcode 26, Swift 6.3) has no such symbol to
+    // compile. Swift 6.4 ships with the 27 SDK.
+#if compiler(>=6.4)
     if #available(macOS 27, *) {
         try e.connectNode(node, to: e.mainMixerNode, format: fmt)
     } else {
         e.connect(node, to: e.mainMixerNode, format: fmt)
     }
+#else
+    e.connect(node, to: e.mainMixerNode, format: fmt)
+#endif
 }
 
 struct EngineError: Error, CustomStringConvertible {

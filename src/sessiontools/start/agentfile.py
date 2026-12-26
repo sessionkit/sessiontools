@@ -107,7 +107,8 @@ CONTEXT_KEYS = ("system-prompt", "initial")
 # An entry written as a mapping instead of a command string.
 CONTEXT_ENTRY_KEYS = ("run", "informational-exit", "required")
 START_KEYS = ("idle", "converse", "keyed", "vendor", CONTEXT_SECTION,
-              "first-message-file-over", "directory")
+              "first-message-file-over", "directory",
+              "tmux", "trust")
 
 DEFAULT_VENDOR = "claude"
 
@@ -140,6 +141,10 @@ class StartOptions(NamedTuple):
     # WHERE THE AGENT RUNS by default;
     # "" = no opinion, it runs where it was typed.
     directory: str = ""
+    # `start: tmux: session:`, the tmux session a placement goes in; "" = none.
+    tmux_session: str = ""
+    # `start: trust:`, answer the trust dialog of a window the launch placed.
+    trust: bool = False
 
 
 EMPTY_START = StartOptions(idle=False, converse=False, keyed=False,
@@ -171,6 +176,8 @@ def parse_start(section: object) -> StartOptions:
             "start: first-message-file-over:",
             default=DEFAULT_FIRST_MESSAGE_FILE_OVER),
         directory=_parse_directory(section.get("directory"), "start: directory:"),
+        tmux_session=_parse_tmux(section.get("tmux"), "start: tmux:"),
+        trust=_parse_bool(section.get("trust"), "start: trust:"),
     )
 
 
@@ -193,6 +200,17 @@ def _parse_directory(value: object, where: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise AuthoringError(f"{where} must be a non-empty path, got {value!r}")
     return os.path.expanduser(value.strip())
+
+
+def _parse_tmux(value: object, where: str) -> str:
+    """`{session: NAME}`, NAME a non-empty string; absent is ""."""
+    if value is None:
+        return ""
+    if (not isinstance(value, dict) or set(value) != {"session"}
+            or not isinstance(value["session"], str) or not value["session"].strip()):
+        raise AuthoringError(f"{where} must be a mapping with only `session: NAME`, "
+                             f"a non-empty string, got {value!r}")
+    return value["session"].strip()
 
 
 def _parse_bytes(value: object, where: str, default: int) -> int:

@@ -56,7 +56,9 @@ resolves two settings tools for it ([starting a session][start]).
   `launch/` holds the launch's private files.
 - **An agent file's front matter** is the launch configuration:
   `start:`, `environment:` (`variables`, `files`, `secrets`, `inherit`)
-  and `settings:`, the agent layer.
+  and `settings:`, the agent layer. `start: trust: true` is `session start
+  --trust`: it answers Claude Code's trust dialog in a window the launch
+  placed, by Down and Enter, and writes nothing to `~/.claude.json`.
 - **The session's home:** the `session` keys `home` and `home_dir`. It is
   handed to the session as `SESSION_HOME`, never `HOME`.
 - **Model, effort, status line and renderer:** the `claude-code` tool,
@@ -135,14 +137,18 @@ off while no layer sets them ([the settle alert][settle]).
 | `SESSIONTOOLS_HOOK_BUSY` | on | `off` (or `0`, `false`, `no`) switches the busy sound hook off: the busy sound and the stop sound. |
 | `SESSIONTOOLS_HOOK_SED` | on | `off` (or `0`, `false`, `no`) switches the sed guard off: `sed -i ''` against GNU sed is no longer refused. |
 | `SESSIONTOOLS_HOOK_CLOCK` | off | `on` (or `1`, `true`, `yes`) says the clock line on every tool batch: the time and the context as used/max. |
+| `SESSIONTOOLS_HOOK_WORKTAG` | on | `off` (or `0`, `false`, `no`) silences ` \| no worktag`, which the clock line adds on the 5th, 25th, 45th tool batch of a turn when the pane's `@ask` is empty. Rides in the clock hook: nothing without `SESSIONTOOLS_HOOK_CLOCK=on`. |
+| `SESSIONTOOLS_HOOK_TAPE` | on | `off` (or `0`, `false`, `no`) silences the `[tape]` line the clock line adds while `mouth record` rolls. Rides in the clock hook: nothing without `SESSIONTOOLS_HOOK_CLOCK=on`. |
 | `SESSION_CLOCK_WARN_AT` | retired | Nothing reads it, set or not. The clock line has no warn line: a session hears one warning, the settle alert's. |
 | `SESSIONTOOLS_HOOK_MD_LINT` | on | `off` (or `0`, `false`, `no`) switches the Markdown lint off: the PostToolUse hook that names wide table lines and `shape` after a `.md` write. On, it speaks only in a session `session start` launched. |
+| `SESSIONTOOLS_SESSION_BIN` | `session` | The `session` command the atomnote worktag hook (`hooks/atomnote-worktag`) runs for `session list --json`; a test points it at a stub. |
 | `SESSIONTOOLS_HOOK_HIDDEN_FAILURE` | on, for an agent seat | `off` (or `0`, `false`, `no`) switches the hidden-failure note off. It is only ever on where `TASKMASTER_ROLE` or `CLAUDE_CODE_AGENT` is set. |
 | `SESSIONTOOLS_HOOK_TURN` | off | `on` (or `1`, `true`, `yes`) sets the turn-ended mark at Stop. |
 | `SESSIONTOOLS_HOOK_TITLE` | off | `on` (or `1`, `true`, `yes`) sets the session title to the short session id at SessionStart. |
 | `SESSIONTOOLS_HOOK_SESSION_INFO` | off | `on` (or `1`, `true`, `yes`) adds the session-info block to the context at SessionStart. |
 | `SESSIONTOOLS_HOOK_IDENTITY` | on | `off` (or `0`, `false`, `no`) stops the identity block being added to the context at SessionStart. A session with no block is silent either way. |
 | `SESSIONTOOLS_LAUNCH_INFO` | unset | Set by `session start` to the session id its launch-info carries. The session-info block then leaves that id out on startup. |
+| `SESSIONTOOLS_UP` | unset | Set by `session start --wait` in the pane it places, to `up-TOKEN`. The SessionStart `up` verb signals that tmux channel, and the waiting launcher returns. |
 | `SESSIONTOOLS_PYTHON` | the `session` command's python | The python the busy sound, settle alert, clock line, Markdown lint, hidden-failure note and session-info hooks run. |
 
 - **The settle alert:** [the settle alert][settle].

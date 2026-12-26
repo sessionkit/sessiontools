@@ -101,7 +101,8 @@ the code, reader by reader.
 
 | Keys | Layers read today | Read by |
 | --- | --- | --- |
-| `session`: `operator.*`, `list.max_age`, `pane_state.*`, `account.*`, `model.default` | template and host only | `session operator`, `session list`, `session pane-state`, `session account`, `session default-model` |
+| `session`: `operator.*`, `list.max_age`, `pane_state.*`, `account.*`, `model.default`, `tmux.realm-dir` | template and host only | `session operator`, `session list`, `session pane-state`, `session account`, `session default-model` |
+| `session`: `tmux.realm`, `tmux.socket` | template and host only | `session start` |
 | `session`: `context.near_pct` | all five | `session context` |
 | `session`: `settle.soft.at` | all five | `session context`, as its `band`'s threshold (`sessiontools.band`). No soft line, no band: `settle.hard.*` is not read here. |
 | `session`: `home`, `home_dir` | all five (session only once its id is known at launch) | `session start` |
@@ -132,6 +133,9 @@ drop-in in `~/.sessionkit/tools/settings/session.d/`.
 | `list.max_age` | number (seconds) | `2` | How old a `session list` snapshot may be and still be served. `0` turns the cache off. `SESSION_LIST_MAX_AGE` wins over it. | template and host |
 | `pane_state.listeners` | list of strings | `["pager listen"]` | Commands that do not count as work, so a seat running only these reads FREE. An empty list: every tool shell is work. | template and host |
 | `pane_state.interval` | number (seconds) | `1.0` | Seconds between the pane signal's ticks. Anything but a number above 0 reads as the default. | template and host |
+| `tmux.realm-dir` | string (a folder) | `/Users/Shared/tmux` | The folder of tmux sockets shared between accounts. Every live server there is listed and read beside your own, named by its socket's path. Anything but a non-empty string reads as the default. | template and host |
+| `tmux.realm` | string | the account's login name | The realm this account's starts place into; a server tagged with another realm is refused. Anything but a non-empty string reads as the default. | template and host |
+| `tmux.socket` | string (an `-L` name, or a path with a `/`) | `"default"` | The realm's tmux server: a name is `-L NAME`, a path is `-S PATH`. Anything but a non-empty string reads as the default. | template and host |
 | `context.near_pct` | number, 0 to 100 | `20` | How close to the settle threshold (`settle.soft.at`), in percent, counts as `near` in `session context`. Anything else reads as the default. | all five |
 | `account.token_file` | string (a path) | none | On a host that signs in from a token file, the file `session account use` swaps. Unset, the route is the Keychain. | template and host |
 | `account.limits_file` | string (a path) | none | The limits file `session account status` reads when no usage exporter answers. | template and host |
@@ -147,6 +151,12 @@ drop-in in `~/.sessionkit/tools/settings/session.d/`.
 | `settle.hard.before_compact` | tokens | none | Start the hard line this far short of the compaction point the launch SET. With no set point, `hard.at` alone counts. | all five |
 | `settle.hard.every` | tokens | none: every batch | How far apart the hard line repeats. | all five |
 | `settle.hard.say` | string | `Now: {used} used, {left} before compaction. Settle: save what matters, then hand over.` | The hard line's words. `{used}`, `{left}`, `{at}` and `{compact_at}` are filled in. `{left}` and `{compact_at}` read `?` when the point is not set. | all five |
+| `maintainer.start_min` | whole minutes, 1 or more | none | How long a maintainer seat may take to start before its starter counts the start as failed. | none yet: nothing shipped here reads it |
+| `maintainer.answer_min` | whole minutes, 1 or more | none | How long the seat is told it has to answer an ask or claim it. Told, not enforced. | none yet: nothing shipped here reads it |
+| `maintainer.model` | string | none | The model the starter passes after the agent name (`sonnet`, `opus`). | none yet: nothing shipped here reads it |
+| `idle.nudge_min` | whole minutes, 1 or more | none | How long a seat may sit idle and not parked before the one nudge. | none yet: nothing shipped here reads it |
+| `idle.close_min` | whole minutes, 1 or more | none | How long before the idle close. A seat is in the idle class only when a layer of its own sets this key. | none yet: nothing shipped here reads it |
+| `idle.unparked` | `close` or `keep` | none | What the close does with a seat that never parked: close it when its work is saved, or keep it and say so. | none yet: nothing shipped here reads it |
 
 - **Nothing is a default person.** With no `operator` block, no one is the
   operator and no one is privileged.
@@ -158,8 +168,15 @@ drop-in in `~/.sessionkit/tools/settings/session.d/`.
 - **`session start` installs the `session` schema.** Each launch writes
   it to `~/.sessionkit/tools/settings/.session.schema.json` before the
   birth reads it, and leaves a current file alone. It names the `settle`
-  keys only. Every `settle` key name and default line is defined once,
-  in `sessiontools.settle_settings`.
+  keys and a role seat's (`maintainer`, `idle`). Every `settle` key name
+  and default line is defined once, in `sessiontools.settle_settings`;
+  a role seat's key names, in `sessiontools.role_settings`.
+- **A role seat's keys have no default,** in the schema or the template
+  layer. A default for `idle.close_min` would put every seat on the host
+  in the idle class. The role's agent file carries the defaults in its
+  `settings:` block (`settings: {session: {idle: {close_min: 50}}}`),
+  and `session settings` names that file as each value's origin. A
+  value of the wrong type is a problem `session settings` reports.
 - **The `settle` keys are heard only in a session `session start`
   launched,** live on every tool batch. A session with no session dir is
   silent whatever any layer sets: birth-only ([the settle
@@ -209,6 +226,7 @@ key names. Any other key is named on stderr and dropped.
 | `autoCompactWindow` | integer, 100000 to 1000000 | none: Claude Code's own | The window Claude Code cuts its auto-compaction point from. The settle alert and its guard read it back from the `--settings` file to know the point; unset, the point is unknown. Measured live: Claude Code honours it there. `auto` is refused: Claude Code takes it only per model. | all five |
 | `idleCompaction` | boolean | none: Claude Code's own (on) | `false` stops Claude Code compacting a seat while it is idle, between turns, where no settle line can be said. Static evidence only: no live probe saw an idle compaction either way. | all five |
 | `tui` | string | `default`, when nothing else names `tui` | Claude Code's renderer (`default` or `fullscreen`). Naming it, here or in Claude's own settings, stops the fullscreen offer. | all five |
+| `enabledPlugins` | map: plugin id to boolean | none: Claude Code's own | Turns each plugin on or off, such as `"cc-plugin-easel@builtin": false`. A seat reads no user settings, so Claude's own `/plugin` toggles never reach it: this is the way in. The map merges plugin by plugin, so a seat can turn back on one plugin the host turned off. A value that is not a boolean is one note for that plugin alone. The dry run names only the first file that set one. | all five |
 
 - **The launcher's `tui` default** is added only when no layer, no
   typed `--settings` and none of Claude Code's own settings files (the

@@ -618,7 +618,7 @@ def test_the_worktree_half_asks_for_the_top_first(tmp_path):
     assert reap.tail(tmp_path, git=fake) == (True, "")
     assert seen[0] == (["rev-parse", "--show-toplevel"], "worktree")
     assert seen[1][0][:4] == ["status", "--porcelain", "--untracked-files=normal",
-                              "--ignore-submodules=none"]
+                              "--ignore-submodules=all"]
 
 
 def test_log_act_never_raises_when_the_log_dir_cannot_be_written(tmp_path, monkeypatch,

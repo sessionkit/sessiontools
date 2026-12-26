@@ -368,13 +368,13 @@ def test_claude_carries_the_agent_definition_in_a_plugin_dir(tmp_path):
     md.write_text("---\nname: scout\n---\nbody\n", encoding="utf-8")
     agent = Agent(name="scout", file=str(md), directory="", home="")
     argv, planned = c.agent_plugin_argv("claude", agent, directory=str(tmp_path))
-    assert argv == ["--plugin-dir", planned.path, "--add-dir", planned.path]
+    assert argv == ["--plugin-dir", planned.path]
+    assert planned.add_dir is False
     root = c.materialize(planned)
-    for carried in (os.path.join(root, "agents", "scout.md"),
-                    os.path.join(root, ".claude", "agents", "scout.md")):
-        with open(carried, encoding="utf-8") as handle:
-            assert handle.read() == md.read_text(encoding="utf-8")
-        assert os.path.isfile(carried) and not os.path.islink(carried)
+    carried = os.path.join(root, "agents", "scout.md")
+    with open(carried, encoding="utf-8") as handle:
+        assert handle.read() == md.read_text(encoding="utf-8")
+    assert os.path.isfile(carried) and not os.path.islink(carried)
     with open(os.path.join(root, ".claude-plugin", "plugin.json")) as handle:
         assert json.load(handle)["name"] == "session-agent-scout"
     assert stat.S_IMODE(os.stat(root).st_mode) == 0o700
@@ -394,13 +394,36 @@ def test_a_dry_run_names_the_plugin_dir_and_creates_nothing(tmp_path):
     argv, planned = c.agent_plugin_argv("claude", agent, directory=str(tmp_path),
                                         dry_run=True)
     named = os.path.join(str(tmp_path), "agent-plugin")
-    assert argv == ["--plugin-dir", named, "--add-dir", named]
+    assert argv == ["--plugin-dir", named]
     assert planned is None and list(tmp_path.iterdir()) == [md]
 
 
-def test_the_add_dir_names_the_carrier_dir_only(tmp_path):
-    """The add-dir grants file access: the carrier dir, never the launch dir
-    the prompt and first-message files sit in."""
+def test_claude_hands_no_add_dir_so_no_trust_prompt_stalls_the_seat(tmp_path):
+    """ST-333: Claude Code 2.1.326 shows the trust prompt for an --add-dir
+    folder not yet trusted, and the carrier is a fresh dir every launch. The
+    claude row hands the carrier as a plugin only, and the carrier holds the
+    plugin half alone: nothing would read a `.claude/agents/` copy."""
+    assert VENDORS["claude"]["agent_add_dir_arg"] is None
+    md = tmp_path / "scout.md"
+    source = b"---\nname: scout\nhooks:\n  Stop: []\npermissionMode: plan\n---\nbody\n"
+    md.write_bytes(source)
+    agent = Agent(name="scout", file=str(md), directory="", home="")
+    argv, planned = c.agent_plugin_argv("claude", agent, directory=str(tmp_path))
+    assert "--add-dir" not in argv
+    root = c.materialize(planned)
+    try:
+        assert sorted(os.listdir(root)) == [".claude-plugin", "agents"]
+        with open(os.path.join(root, "agents", "scout.md"), "rb") as handle:
+            assert handle.read() == source          # the plugin half, byte-for-byte
+    finally:
+        c.discard(planned)
+
+
+def test_the_add_dir_names_the_carrier_dir_only(tmp_path, monkeypatch):
+    """Where a row names an add-dir flag, the add-dir grants file access:
+    the carrier dir, never the launch dir the prompt and first-message files
+    sit in."""
+    monkeypatch.setitem(VENDORS["claude"], "agent_add_dir_arg", "--add-dir")
     md = tmp_path / "scout.md"
     md.write_text("---\nname: scout\n---\n", encoding="utf-8")
     agent = Agent(name="scout", file=str(md), directory="", home="")
@@ -423,6 +446,27 @@ def test_a_vendor_without_an_add_dir_flag_gets_the_plugin_half_alone(tmp_path, m
     assert argv == ["--plugin-dir", os.path.join(str(tmp_path), "agent-plugin")]
 
 
+def test_a_vendor_with_an_add_dir_flag_gets_one_carrier_twice(tmp_path, monkeypatch):
+    """The designed door stays: a row naming an add-dir flag hands the one
+    carrier dir twice and writes the add-dir copy too."""
+    monkeypatch.setitem(VENDORS["claude"], "agent_add_dir_arg", "--add-dir")
+    md = tmp_path / "scout.md"
+    md.write_text("---\nname: scout\n---\nbody\n", encoding="utf-8")
+    agent = Agent(name="scout", file=str(md), directory="", home="")
+    argv, planned = c.agent_plugin_argv("claude", agent, directory=str(tmp_path))
+    assert argv == ["--plugin-dir", planned.path, "--add-dir", planned.path]
+    assert planned.add_dir is True
+    root = c.materialize(planned)
+    try:
+        for carried in (os.path.join(root, "agents", "scout.md"),
+                        os.path.join(root, ".claude", "agents", "scout.md")):
+            with open(carried, encoding="utf-8") as handle:
+                assert handle.read() == md.read_text(encoding="utf-8")
+            assert os.path.isfile(carried) and not os.path.islink(carried)
+    finally:
+        c.discard(planned)
+
+
 def test_a_failed_carrier_write_leaves_nothing_behind(tmp_path):
     agent = Agent(name="scout", file=str(tmp_path / "gone.md"), directory="", home="")
     _argv, planned = c.agent_plugin_argv("claude", agent, directory=str(tmp_path))
@@ -434,11 +478,13 @@ def test_a_failed_carrier_write_leaves_nothing_behind(tmp_path):
 # ---------- the add-dir copy drops what only an add-dir agent honours ---------
 
 def _carry(tmp_path, source: bytes) -> tuple[bytes, bytes]:
-    """(plugin copy, add-dir copy) of an agent file holding `source`."""
+    """(plugin copy, add-dir copy) of an agent file holding `source`, the
+    carrier planned as a row naming an add-dir flag would plan it."""
     md = tmp_path / "scout.md"
     md.write_bytes(source)
     agent = Agent(name="scout", file=str(md), directory="", home="")
     _argv, planned = c.agent_plugin_argv("claude", agent, directory=str(tmp_path))
+    planned = planned._replace(add_dir=True)
     root = c.materialize(planned)
     try:
         with open(os.path.join(root, "agents", "scout.md"), "rb") as handle:

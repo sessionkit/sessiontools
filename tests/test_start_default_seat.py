@@ -176,6 +176,7 @@ def test_a_broken_seat_directory_is_not_listed(tmp_path):
 # ---------- a launch of the seat word, with no agent file ---------------------
 
 
+@pytest.mark.needs_host
 def test_session_start_seat_word_works_with_no_agent_file(tmp_path):
     """A real subprocess launch, a stub vendor on PATH, a temp HOME, and an
     agents folder holding no file of the seat's name."""
@@ -232,17 +233,29 @@ def _new_code() -> dict[str, str]:
     }
 
 
+def _vendor_names() -> re.Pattern[str]:
+    """Each vendor's name, in any case: as a substring, as the test read
+    before pi, except a name of two letters, which matches only as a whole
+    word ("pi" is in "pick")."""
+    parts = [rf"\b{re.escape(v)}\b" if len(v) <= 2 else re.escape(v) for v in VENDORS]
+    return re.compile("|".join(parts), re.IGNORECASE)
+
+
 def test_no_vendor_literal_in_the_new_code():
     """The seat's word comes from the vendor row: no vendor's name is spelled
     in the code that names the seat, in any case."""
-    names = re.compile("|".join(re.escape(v) for v in VENDORS), re.IGNORECASE)
+    names = _vendor_names()
     found = {where: names.findall(text) for where, text in _new_code().items()}
     assert {where: hits for where, hits in found.items() if hits} == {}
 
 
 def test_the_literal_check_sees_a_planted_name():
-    names = re.compile("|".join(re.escape(v) for v in VENDORS), re.IGNORECASE)
+    names = _vendor_names()
     assert names.search(f"return '{SEAT.capitalize()}'")
+    # claude matches inside a word, as before pi came; pi only as a word
+    assert names.search("x = claude_code.live()")
+    assert names.search("return 'Pi'")
+    assert not names.search("pick the pipe")
 
 
 # ---------- do-001: the agents door ----------------------------------------------
@@ -373,6 +386,7 @@ def test_shadowing_body_rides_with_idle_too(tmp_path):
     assert _prompt_file(plan).text == SHADOW_BODY
 
 
+@pytest.mark.needs_host
 def test_the_body_file_is_written_0600(tmp_path):
     """A real launch with a stub vendor: the file the door names exists,
     0600, and holds the body; argv holds only its path."""
@@ -482,6 +496,7 @@ def _tree(root: Path) -> dict:
 
 
 @pytest.mark.parametrize("shadow", [False, True])
+@pytest.mark.needs_host
 def test_nothing_is_written_to_the_agents_folder(tmp_path, shadow):
     """A real launch leaves the agents folder byte-identical, built-in or
     shadowed (the sessions root the test puts beside it aside)."""

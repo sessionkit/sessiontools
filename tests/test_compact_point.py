@@ -313,6 +313,7 @@ def test_the_door_and_the_reader_share_the_key_names():
     assert {cp.AUTO_COMPACT_WINDOW, cp.IDLE_COMPACTION} <= set(cs.RENDERED)
 
 
+@pytest.mark.needs_host
 def test_a_real_launch_door_is_read_back(tmp_path):
     """End to end against a stub claude: `session start` renders the
     window into its door and records the argv; the reader finds the door

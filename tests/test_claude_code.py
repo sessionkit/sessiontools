@@ -60,6 +60,19 @@ def test_the_harness_words_stay_in_the_driver(sidecars):
     assert s.pid == 1 and s.agent == "bob" and s.name == "bob-89"
 
 
+@pytest.mark.parametrize(("written", "read"), [
+    ("session-agent-scout:scout", "scout"),     # the carrier's scope goes (ST-333)
+    ("scout", "scout"),                         # a plain name is as it was
+    ("other-plugin:scout", "other-plugin:scout"),   # another plugin's scope stays
+])
+def test_the_agent_reads_without_the_carrier_scope(sidecars, written, read):
+    """A seat `session start` launched reports `session-agent-NAME:NAME`;
+    Session.agent, and so `session list` and its JSON, read it plain."""
+    sidecars(1, "sess-a", "idle", NOW * 1000, agent=written)
+    s = cc.find("sess-a")
+    assert s is not None and s.agent == read
+
+
 def test_a_malformed_sidecar_is_skipped_and_the_rest_are_read(sidecars, tmp_path):
     (tmp_path / "7.json").write_text("{not json")
     (tmp_path / "8.json").write_text(json.dumps(["a", "list"]))

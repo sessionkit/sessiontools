@@ -54,7 +54,8 @@ def test_rows_are_the_live_sessions_with_their_panes(fleet):
 
 def test_json_carries_every_key_callers_read_and_nulls_what_is_not_ported(fleet):
     row = json.loads(listing.render_json(listing.rows(), now=NOW))[0]
-    assert list(row) == ["session_id", "short", "pid", "name", "seat", "agent", "status", "state",
+    assert list(row) == ["session_id", "short", "pid", "name", "seat", "address", "parent", "agent",
+                         "status", "state", "hand", "hand_why",                 # seat-hand S1
                          "repo", "project", "cwd", "version", "tmux_pane", "tmux_socket",
                          "runtime_s", "idle_s", "recap", "context_used", "context_peak",
                          "context_window", "context_pct", "context_model",
@@ -497,7 +498,8 @@ def test_list_json_is_additive_every_old_key_present_and_unchanged(fleet, monkey
     _timed_transcript(fleet, monkeypatch, "73f2f616-aaaa", (250_000, NOW - 4000))
     rows = listing.with_context(listing.rows())
     bob, alice = json.loads(listing.render_json(rows, now=NOW))
-    assert list(bob)[:len(PRE_ST326_KEYS)] == PRE_ST326_KEYS
+    assert [k for k in bob if k not in ("address", "parent", "hand", "hand_why")][:len(PRE_ST326_KEYS)] \
+        == PRE_ST326_KEYS
     assert set(PRE_ST326_KEYS) < set(bob)
     assert (bob["context_used"], bob["context_pct"], bob["idle_s"]) == (250_000, 25, 600)
     assert (bob["last_request_at"], bob["cache_age_s"]) == (_iso(NOW - 4000), 4000)
@@ -525,7 +527,7 @@ def test_the_table_is_unchanged_by_the_clock(fleet, monkeypatch):
     """R5: JSON only. The header and every row read as they did."""
     _timed_transcript(fleet, monkeypatch, "73f2f616-aaaa", (250_000, NOW - 4000))
     out = listing.render_table(listing.with_context(listing.rows()), now=NOW).splitlines()
-    assert out[0].split() == ["SHORT", "NAME", "SEAT", "STATUS", "STATE", "REPO", "PANE",
+    assert out[0].split() == ["SHORT", "NAME", "SEAT", "EMAIL", "STATUS", "HAND", "STATE", "REPO", "PANE",
                               "RUNTIME", "IDLE", "CONTEXT"]
     assert "4000" not in "\n".join(out) and "Z" not in out[2]
 
@@ -588,3 +590,63 @@ def test_help_names_the_new_keys_and_the_margin(argv, capsys):
                   "runs from the REQUEST", "keep a margin", "1 h, measured on ms2",
                   "nothing acts on it"):
         assert words in out, (argv, words)
+
+
+# --- the launch record: address and parent ------------------------------------
+
+def test_list_reads_address_and_parent(fleet, monkeypatch):
+    from sessiontools import snapshot
+    monkeypatch.setenv("SESSIONS_DIR", str(fleet / "sessions"))
+    record = fleet / "sessions" / "73f2f616-aaaa" / "settings"
+    record.mkdir(parents=True)
+    (record / "session.json").write_text(json.dumps({"address": "wren@h", "parent": "pat@h"}))
+    rows = listing.rows()
+    bob, alice = json.loads(listing.render_json(rows, now=NOW))
+    assert (bob["address"], bob["parent"]) == ("wren@h", "pat@h")
+    assert (alice["address"], alice["parent"]) == (None, None)       # no record
+    header, _, bob_line, alice_line = listing.render_table(rows, now=NOW).splitlines()
+    start = header.index("EMAIL")
+    assert header[:start].split() == ["SHORT", "NAME", "SEAT"]
+    assert bob_line[start:start + 7] == f"{'wren@h':6} "
+    assert alice_line[start:start + 7] == f"{'-':6} "
+    # A served snapshot carries them too.
+    wire = json.loads(json.dumps(snapshot.row_to_wire(rows[0])))
+    assert snapshot.row_from_wire(wire) == rows[0]
+
+
+def test_email_column_fits(fleet, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setenv("SESSIONS_DIR", str(tmp_path / "sessions"))
+
+    def table(bob, alice):
+        """The EMAIL column's width, its two cells, and the JSON rows."""
+        for sid, address in (("73f2f616-aaaa", bob), ("a907dd33-bbbb", alice)):
+            record = tmp_path / "sessions" / sid / "settings"
+            record.mkdir(parents=True, exist_ok=True)
+            (record / "session.json").write_text(json.dumps({"address": address}))
+        rows = listing.rows()
+        header, _, *lines = listing.render_table(rows, now=NOW).splitlines()
+        start, end = header.index("EMAIL"), header.index("STATUS") - 1
+        return (end - start, [line[start:end].rstrip() for line in lines],
+                json.loads(listing.render_json(rows, now=NOW)))
+
+    tess, dexter = "tess@hub.example.ts.net", "dexter@hub.example.ts.net"
+    assert table(tess, dexter)[:2] == (25, [tess, dexter])
+    forty, fifty = "f" * 36 + "@abc", "a" * 40 + "@host.test"
+    assert (len(forty), len(fifty)) == (40, 50)
+    assert table(forty, fifty)[:2] == (40, [forty, fifty[:39] + "…"])
+    full, short = "73f2f616-aaaa@h", "a907dd33@h"      # SID@host: no claim
+    width, cells, found = table(full, short)
+    assert (width, cells) == (5, ["-", "-"])
+    assert [row["address"] for row in found] == [full, short]
+
+
+@pytest.mark.parametrize("text", ["{not json", "[]", '{"address": 5, "parent": null}', ""])
+def test_list_a_bad_launch_record_is_no_record(fleet, monkeypatch, text):
+    monkeypatch.setenv("SESSIONS_DIR", str(fleet / "sessions"))
+    record = fleet / "sessions" / "73f2f616-aaaa" / "settings"
+    record.mkdir(parents=True)
+    (record / "session.json").write_text(text)
+    bob = listing.rows()[0]
+    assert (bob.address, bob.parent) == ("", "")

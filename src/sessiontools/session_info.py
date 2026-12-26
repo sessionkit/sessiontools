@@ -1,10 +1,12 @@
 """The session-info hooks: at SessionStart, a session title that carries the
-short session id, and a short block of the session's facts as context.
+pane's address and the short session id, and a short block of the session's facts as context.
 
 All run as the plugin's SessionStart hooks (`hooks/session-info`, a POSIX
 shim that runs `main([verb])`), one registration per verb:
 
-    title     emits `sessionTitle`: the first 8 characters of `session_id`.
+    title     emits `sessionTitle`: the local part of the pane's `@address`,
+              a space and the first 8 characters of `session_id`
+              (`pip c8527a32`); those 8 alone when the pane has none.
     context   emits `additionalContext`: session id, working directory,
               source and transcript path, one line each.
     identity  emits `additionalContext`: the identity block `session start`
@@ -127,6 +129,33 @@ def _output(**fields: str) -> dict:
     return {"hookSpecificOutput": {"hookEventName": EVENT, **fields}}
 
 
+def pane_address(env: Mapping[str, str], run=None) -> str:
+    """The `@address` set on ENV's own tmux pane, or "": no tmux, a refusal,
+    a hung or a missing tmux. RUN stands in for `sessiontools.tmux.run`."""
+    pane = env.get("TMUX_PANE")
+    if not env.get("TMUX") or not pane:
+        return ""
+    import subprocess  # here: only a title inside tmux pays for these
+    if run is None:
+        from sessiontools import tmux
+        run = tmux.run
+    try:
+        out = run(["display-message", "-p", "-t", pane, "#{@address}"],
+                  env=dict(env), timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def title_text(sid: str, address: str) -> str:
+    """`LOCAL SHORT`: ADDRESS before its first `@`, then SID's first SHORT
+    characters; those alone when ADDRESS has no local part, or one that is
+    SID or begins with those characters (a launch with no claim)."""
+    local = address.partition("@")[0]
+    short = sid[:SHORT]
+    return f"{local} {short}" if local and not local.startswith(short) else short
+
+
 def title_output(payload: object, env: Mapping[str, str]) -> dict | None:
     """The title hook's JSON, or None when it should say nothing."""
     if not switched_on(env, TITLE_ENV):
@@ -139,7 +168,7 @@ def title_output(payload: object, env: Mapping[str, str]) -> dict | None:
         return None
     if payload.get("session_title") not in (None, ""):
         return None             # a custom title is never overwritten
-    return _output(sessionTitle=sid[:SHORT])
+    return _output(sessionTitle=title_text(sid, pane_address(env)))
 
 
 def _field_lines(payload: Mapping[str, object], env: Mapping[str, str]) -> list[str]:

@@ -28,7 +28,8 @@ from sessiontools.start.agents import Agent
 from sessiontools.start.context import ContextResult, PlannedFile, discard, materialize
 from sessiontools.start.environment import host_environ
 from sessiontools.start.errors import EXIT_USAGE, PROG, ContextRefused, LaunchError
-from sessiontools.start.identity import SessionIdentity
+from sessiontools.start.identity import DRY_RUN_KEYED_ID, SessionIdentity
+from sessiontools.start.parent import mark_pane, record_launch
 from sessiontools.start.plan import LaunchPlan, default_window_name
 from sessiontools.start.record import (
     LAUNCH_ENV_NAMES,
@@ -46,7 +47,7 @@ from sessiontools.start.secrets import (
     resolve_or_abort,
     secret_file_text,
 )
-from sessiontools.start.vendor import render_argv_token
+from sessiontools.start.vendor import VENDORS, render_argv_token
 
 
 def generator_failure_line(result: ContextResult) -> str:
@@ -235,14 +236,24 @@ NO_TERMINAL = ("no terminal here: an interactive session needs stdin and stdout 
                "to start it in a tmux window")
 
 
-def check_terminal(rest: list[str], dry_run: bool, interactive: bool | None = None) -> None:
+def needs_terminal(vendor: str | None) -> bool:
+    """False only for a vendor whose row says it has no TUI."""
+    row = VENDORS.get(vendor) if vendor is not None else None
+    return row is None or row["terminal"] is not False
+
+
+def check_terminal(rest: list[str], dry_run: bool, interactive: bool | None = None,
+                   vendor: str | None = None) -> None:
     """Refuse an in-place launch with no terminal to run in, before anything
     is claimed, minted or written. The vendor, exec'd with this process's
     stdio, needs stdin AND stdout to be terminals: with stdout piped it
     falls into its own print mode and fails asking for a prompt, and with
     stdin redirected it cannot read the keyboard. A dry run launches
     nothing, and a typed print, help or version flag asks for no terminal,
-    so those pass. `interactive` stands in for the measurement in tests."""
+    so those pass, and so does a vendor with no TUI (`needs_terminal`).
+    `interactive` stands in for the measurement in tests."""
+    if not needs_terminal(vendor):
+        return
     if dry_run or any(token.split("=", 1)[0] in NEEDS_NO_TERMINAL for token in rest):
         return
     if interactive is None:
@@ -259,8 +270,9 @@ def _isatty(stream) -> bool:
 
 
 def execute(plan: LaunchPlan) -> None:
-    """Write the plan's files, name the window, exec. Does not return on
-    success; raises LaunchError (and leaves nothing behind) otherwise.
+    """Write the plan's files, record the address and parent, name the window,
+    exec. Does not return on success; raises LaunchError (and leaves nothing
+    behind) otherwise.
 
     ANYTHING that fails between the write and the exec takes the files with
     it, the secret file first among them. Once, only a failed exec
@@ -268,6 +280,12 @@ def execute(plan: LaunchPlan) -> None:
     left live credentials on disk. The old launcher had the same gap."""
     written = write_files(plan)
     try:
+        if plan.identity is not None and plan.identity.minted:
+            try:
+                record_launch(plan.identity.session_dir, plan.address, plan.parent)
+            except OSError as error:
+                raise LaunchError(f"could not record the launch: {error}") from error
+            mark_pane(plan.address, plan.parent, os.environ)
         name_own_window(plan.agent, plan.vendor)
         report_generator_failures(plan)
         sys.stdout.flush()
@@ -301,11 +319,12 @@ def script_environ(plan: LaunchPlan, environ: Mapping[str, str] | None = None
 
 # ---------- own-window naming ------------------------------------------------
 
-def run_tmux(arguments: list[str], environ: Mapping[str, str] | None = None) -> str:
-    """One tmux invocation on the ambient server (`sessiontools.tmux.run`),
-    scrubbed env, loud failure. Returns stdout."""
+def run_tmux(arguments: list[str], environ: Mapping[str, str] | None = None, *,
+             socket: str | None = None) -> str:
+    """One tmux invocation (`sessiontools.tmux.run`) on SOCKET, None the
+    ambient server; scrubbed env, loud failure. Returns stdout."""
     try:
-        result = _tmux.run(arguments, env=host_environ(environ))
+        result = _tmux.run(arguments, socket, env=host_environ(environ))
     except FileNotFoundError:
         raise LaunchError("tmux is not installed (or not on PATH)")
     if result.returncode != 0:
@@ -347,9 +366,21 @@ def name_own_window(agent: Agent, vendor: str,
 
 # ---------- the dry-run report -----------------------------------------------
 
+def _dry_run_address(address: str) -> str:
+    """The dry run's `address:` value. An address made from the placeholder
+    session id is no address yet, and is not shown as one."""
+    local, _, host = address.partition("@")
+    if local in (DRY_RUN_KEYED_ID, DRY_RUN_KEYED_ID.strip("<>")):
+        return f"SID@{host} (the session id is minted at launch)"
+    return address or "none"
+
+
 def render_dry_run_report(plan: LaunchPlan, tmux: tuple[str, str] | None = None,
                           switch: bool = False, holder: str | None = None,
-                          pane: str | None = None) -> str:
+                          pane: str | None = None, claim: str | None = None,
+                          realm: str | None = None,
+                          parent: str | None = None,
+                          trust: str | None = None) -> str:
     """The --dry-run output: who, where, the identity it WOULD mint, every
     token of the command with the source that put it there (straight off
     plan.provenance, which IS the argv), the secrets by name, and the launch
@@ -358,8 +389,13 @@ def render_dry_run_report(plan: LaunchPlan, tmux: tuple[str, str] | None = None,
     rest of the report is the in-place plan of that line, which the pane
     runs as its own launch. `holder` is the front door's line
     (`holders.Door.report_line`), after the mode: a dry run answers what a
-    live launch would do about a live holder, and still exits 0. Without
-    one, byte-for-byte the old launcher's report on the direct path."""
+    live launch would do about a live holder, and still exits 0. `claim`
+    is the line naming the claim a hand launch with `--seat` would take
+    (`start.claim_line`), before the holder's. `realm` is a placement's
+    `realm:` line (`realm.dry_run_line`), right after its `mode:`, and
+    `parent` its `parent:` line, right after that; without one the line is
+    `plan.parent`'s. The `address:` line follows `parent:`. `trust` is
+    a placement's `trust:` line (`start.trust_line`), after `workdir:`."""
     lines = [f"{PROG}: DRY RUN -- nothing is launched, no secret is resolved"]
     if plan.agent.name:
         lines.append(f"agent:    {plan.agent.name}  ({plan.agent.file})")
@@ -367,6 +403,8 @@ def render_dry_run_report(plan: LaunchPlan, tmux: tuple[str, str] | None = None,
         lines.append(f"agent:    (none -- a plain {plan.vendor} session: no agent file, "
                      "no key, no context)")
     lines.append(f"vendor:   {plan.vendor}")
+    whose = [parent if parent is not None else f"parent:   {plan.parent or 'none'}",
+             f"address:  {_dry_run_address(plan.address)}"]
     if plan.resume and plan.identity is not None:
         lines.append("mode:     resume (direct; FORKED into a fresh keyed identity -- the "
                      "original key died with its process, the fork carries a new one)")
@@ -377,15 +415,26 @@ def render_dry_run_report(plan: LaunchPlan, tmux: tuple[str, str] | None = None,
         where = f"session {session!r}" if session else "the current session"
         then = ", then switch-client" if switch else ""
         lines.append(f"mode:     tmux window {window!r} in {where}{then}")
+        if realm:
+            lines.append(realm)
+        lines += whose
         if pane:
             lines.append(f"pane:     {pane}")
     else:
         lines.append("mode:     direct (exec in place)")
+    if tmux is None or plan.resume:
+        lines += whose
+    if claim:
+        lines.append(claim)
     if holder:
         lines.append(holder)
     if plan.identity is not None:
         _identity_lines(lines, plan.identity)
     lines.append(f"workdir:  {plan.work_dir}  ({plan.work_dir_source})")
+    if trust is not None:
+        lines.append(f"trust:    {trust}")
+    if plan.fenced:
+        lines.append("git signing: off in the fence")
     for note in plan.notes:
         lines.append(f"note:     {note}")
     if plan.home is not None:

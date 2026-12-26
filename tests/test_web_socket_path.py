@@ -238,6 +238,7 @@ def test_a_long_home_gives_one_line_and_exit_2_not_a_traceback(base, tmp_path):
 
 # --- a rescan after start: one line on stderr, never a handler traceback ---------------
 
+@pytest.mark.needs_localhost
 def test_a_refused_room_set_at_reload_runs_no_supervisor_and_says_why_once(base, capsys):
     from sessiontools.web import auth
     store = auth.Store(base / "web")

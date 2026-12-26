@@ -52,6 +52,12 @@ another start time, is stale, and the next claim overwrites it. Every helper
 here takes the AGENT's name and finds its pair through `claim_paths`; none
 knows which agent is the default seat (that policy is `default_seat`'s).
 
+THE NAME IS THE CALLER'S. A hand launch that names a seat (`--seat S`) is
+claimed under S, not its agent (`seat_role.claim_key`, applied by `start`):
+`holders/S.json`, with the agent it runs recorded inside. Nothing here
+tells a seat's name from an agent's: both are a claim's file name, and the
+survey of sidecars under a seat's name finds none unless an agent shares it.
+
 `replacing` is the NARROWER own-pane rule: a holder in the launcher's pane
 is being replaced only on the direct path, and never when it is one of the
 launcher's own ancestors (a nested start in a seat's own tool shell shares

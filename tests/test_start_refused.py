@@ -86,6 +86,7 @@ def refusal_block(err: str) -> str:
 
 # ---------- 4. main, live: refused, recorded, never exec'd ------------------
 
+@pytest.mark.needs_host
 def test_a_failing_required_entry_refuses_a_live_launch_end_to_end(tmp_path):
     """The subprocess form: a stub `claude` on PATH that would leave its argv
     if it were ever exec'd. Unkeyed: the record is not gated on --keyed."""
@@ -190,6 +191,7 @@ def test_a_dry_run_refuses_the_same_way_and_writes_nothing(
     assert refused_files(tmp_path) == []
 
 
+@pytest.mark.needs_host
 def test_live_and_dry_run_print_one_block_but_the_record_line(tmp_path, monkeypatch, capsys):
     """One renderer, one path through assemble: the two blocks differ only
     in where the record went."""
@@ -208,6 +210,7 @@ def test_live_and_dry_run_print_one_block_but_the_record_line(tmp_path, monkeypa
 
 # ---------- 6. unmarked failures: today's marker, the launch proceeds --------
 
+@pytest.mark.needs_host
 def test_an_unmarked_failure_still_launches_with_todays_marker(tmp_path):
     result, stub_record, _work = launch_e2e(
         tmp_path, "scout", front_matter=context_front_matter(plain(FAILING)))

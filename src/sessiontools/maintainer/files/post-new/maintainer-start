@@ -1,0 +1,15 @@
+#!/bin/sh
+# maintainer-start: sessiontools' job in the mail post-new folder. After
+# each mail arrival it runs the starter, which starts a store's maintainer
+# seat when an ask waits and no seat holds it. It starts nothing until
+# `session maintainer starter on` turns this host's starter on.
+#
+# `session maintainer install` links it as
+# ~/.sessionkit/mail/post-new.d/60-maintainer-start: after 50-atom-state,
+# so an arrival's state tags move before the starter reads what waits.
+# The folder's runner gives a bare environment (HOME, PATH
+# /usr/bin:/bin:/usr/sbin:/sbin, cwd /), so PATH gains the places where
+# session, message, atom and tmux are installed.
+PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH
+exec session maintainer start

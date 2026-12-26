@@ -6,6 +6,7 @@ unsets an inherited marker, on the script's first line, beside the identity.
 
 from __future__ import annotations
 
+import pytest
 from start_support import VENDOR_STUB, launch_e2e, plan_for
 
 from sessiontools import session_info
@@ -170,17 +171,20 @@ def run_marker(tmp_path, front_matter):
     return ((record / "env-marker").read_text(), (record / "env-sid").read_text())
 
 
+@pytest.mark.needs_host
 def test_the_agent_holds_its_own_id_as_the_marker_never_the_parents(tmp_path):
     marker, sid = run_marker(tmp_path, LAUNCH_INFO)
     assert sid not in ("", "<unset>", PARENT_MARKER)
     assert marker == sid
 
 
+@pytest.mark.needs_host
 def test_an_agent_without_launch_info_holds_no_marker(tmp_path):
     marker, _sid = run_marker(tmp_path, "claude:\n  effort: high\n")
     assert marker == "<unset>"
 
 
+@pytest.mark.needs_host
 def test_an_agents_declaration_wins_over_the_launchers_marker(tmp_path):
     marker, _sid = run_marker(tmp_path, LAUNCH_INFO + "environment:\n  variables:\n"
                               f"    {LAUNCH_INFO_ENV}: declared\n")

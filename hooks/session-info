@@ -1,10 +1,14 @@
 #!/bin/sh
-# session-info - the plugin's SessionStart entry, three verbs, one registration
-# each: `title` sets the session title to the short session id, `context`
-# injects the session's facts (id, working directory, source, transcript),
-# `identity` injects the identity block `session start` wrote for it.
-# It runs sessiontools.session_info from this plugin's own src/ and stays
-# SILENT whatever goes wrong. A hook must never be the reason a session breaks.
+# session-info - the plugin's SessionStart entry, four verbs, and two
+# SessionEnd verbs, one registration each: `title` sets the session title to
+# the short session id, `context` injects the session's facts (id, working
+# directory, source, transcript), `identity` injects the identity block
+# `session start` wrote for it, `up` tells a `session start --wait` that
+# placed it the session started, `clear`
+# drops the pane's @address, @parent, @ask and @ask_title, and `end` sends the
+# session's end atom. It runs sessiontools.session_info from
+# this plugin's own src/ and stays SILENT whatever goes wrong. A hook must
+# never be the reason a session breaks.
 #
 #   Each verb has its own switch, checked before python starts.
 #   title and context are DEFAULT OFF:
@@ -14,6 +18,20 @@
 #   identity is ON: its switch is the session's identity.md (no file, silent):
 #   SESSIONTOOLS_HOOK_IDENTITY=off      exit 0 - python never starts
 #                                       (also 0/false/no; python re-checks)
+#   up is SHELL ONLY, no python: with SESSIONTOOLS_UP set (a placed pane
+#   gets it from `session start --wait`), `tmux wait-for -S "$SESSIONTOOLS_UP"` on
+#   the pane's own server, then exit 0; unset, exit 0 at once
+#   clear is SHELL ONLY, no python, at SessionEnd: with TMUX and TMUX_PANE
+#   set, `tmux set-option -p -u` drops the pane's @address,
+#   @parent, @ask and @ask_title in one call; stdin is read and dropped; a /clear (reason
+#   "clear") changes nothing. It clears only while the pane's process
+#   (`#{pane_pid}`) is the hook's own ancestor, so an old agent's late
+#   SessionEnd after a respawn never clears its heir's
+#   end is SHELL FIRST, at SessionEnd: stdin is the payload; a /clear
+#   (reason "clear") or a subagent's (agent_id) exits 0; so does a session
+#   with no dir, no birth-atom, or an end-atom already. Else python runs
+#   sessiontools.end's `hook`, which sends the end atom from a detached
+#   child, so the hook never waits on mail
 #   an unknown verb                     exit 0
 #   no pick-python.sh beside it         exit 0
 #   no python at all                    exit 0
@@ -27,6 +45,59 @@
 # passes through. The shim's own stderr goes to /dev/null too.
 exec 2>/dev/null
 case "${1:-}" in
+  up)
+    [ -n "${SESSIONTOOLS_UP:-}" ] || exit 0
+    tmux wait-for -S "$SESSIONTOOLS_UP" </dev/null >/dev/null 2>&1
+    exit 0 ;;
+  clear)
+    payload=
+    while IFS= read -r line || [ -n "$line" ]; do payload="$payload $line"; done
+    case "$payload" in
+      *'"reason"'*'"clear"'*) exit 0 ;;
+    esac
+    [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ] || exit 0
+    pane_pid=$(tmux display-message -p -t "$TMUX_PANE" '#{pane_pid}' </dev/null 2>/dev/null) || exit 0
+    case "$pane_pid" in '' | *[!0-9]*) exit 0 ;; esac
+    pid=$$ steps=0 ours=
+    while [ "$steps" -lt 8 ]; do
+      case "$pid" in '' | *[!0-9]*) break ;; esac
+      [ "$pid" -gt 1 ] || break
+      if [ "$pid" = "$pane_pid" ]; then ours=1; break; fi
+      pid=$(ps -o ppid= -p "$pid" </dev/null 2>/dev/null | tr -d ' ')
+      steps=$((steps + 1))
+    done
+    [ -n "$ours" ] || exit 0
+    tmux set-option -p -u -t "$TMUX_PANE" @address \; \
+      set-option -p -u -t "$TMUX_PANE" @parent \; \
+      set-option -p -u -t "$TMUX_PANE" @ask \; \
+      set-option -p -u -t "$TMUX_PANE" @ask_title </dev/null >/dev/null 2>&1
+    exit 0 ;;
+  end)
+    payload=
+    while IFS= read -r line || [ -n "$line" ]; do payload="$payload $line"; done
+    case "$payload" in
+      *'"reason"'*'"clear"'* | *'"agent_id"'*) exit 0 ;;
+    esac
+    case "$0" in */*) here=${0%/*} ;; *) here=. ;; esac
+    dir=   # session-dir.sh sets it (and $sid)
+    [ -r "$here/session-dir.sh" ] || exit 0   # `.` of a missing file exits 1
+    # shellcheck disable=SC1091 # linted on its own
+    . "$here/session-dir.sh"
+    session_dir || exit 0
+    [ -s "$dir/birth-atom" ] || exit 0
+    [ -s "$dir/end-atom" ] && exit 0
+    [ -r "$here/pick-python.sh" ] || exit 0
+    py=
+    # shellcheck disable=SC1091 # linted on its own
+    . "$here/pick-python.sh"
+    pick || exit 0
+    printf '%s\n' "$payload" | "$py" -I -c 'import sys
+if sys.version_info < (3, 11):
+    sys.exit(0)
+sys.path.insert(0, sys.argv[1])
+from sessiontools.end import main
+sys.exit(main(sys.argv[2:]))' "$here/../src" hook --dir "$dir" || exit 0
+    exit 0 ;;
   title) on=${SESSIONTOOLS_HOOK_TITLE:-} ;;
   context) on=${SESSIONTOOLS_HOOK_SESSION_INFO:-} ;;
   identity)

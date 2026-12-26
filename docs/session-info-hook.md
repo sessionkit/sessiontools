@@ -1,9 +1,11 @@
 # The session-info hooks (plugin hooks)
 
-Three SessionStart hooks, one shim: `hooks/session-info` (`hooks/hooks.json`,
-one entry per verb). **The title and context hooks are off by default; the
-identity hook is on, and its switch is the file.** Each has its own
-switch, and the shim checks it before python starts.
+Four SessionStart hooks and one SessionEnd verb, `clear`, share one shim:
+`hooks/session-info` (`hooks/hooks.json`, one entry per verb). **The title
+and context hooks are off by default; the identity hook is on, and its
+switch is the file; the up hook is on, and its switch is a variable
+`session start` sets.** Each of these four has its own switch, and the shim
+checks it before python starts. [The clear hook](#the-clear-hook) has none.
 
 | variable | what it does |
 | --- | --- |
@@ -18,8 +20,15 @@ environment, or in a settings file's `env` block.
 ## The title hook
 
 It sets the session title (the name `/rename` sets, shown in the resume
-picker) to the first 8 characters of the session id, for example
-`0f0e0d0c`.
+picker) to the local part of the pane's `@address` (what comes before the
+`@`), a space, and the first 8 characters of the session id, for example
+`pip 0f0e0d0c`.
+
+- **The 8 characters stand alone** when the pane has no `@address`, or
+  when its local part is the session id or begins with those 8
+  characters (a launch with no claim).
+- It reads `@address` from its own pane (`TMUX` and `TMUX_PANE`). The
+  tmux read stops at 2 s, and a read that fails counts as no address.
 
 - It runs on `startup`, `resume` and `fork`, and when the payload names
   no source. Claude Code does not apply a hook's title on `clear` or
@@ -84,7 +93,58 @@ session id, seat, nickname, pane, call holder, seat-mates and key. See
 - A block it cannot use (unreadable, not UTF-8, empty, over 16 KiB) is
   silence, never a partial block.
 
-## All three hooks
+## The up hook
+
+It tells the launcher that placed this pane that the session started.
+A `session start --wait` with `--in-tmux` or `--tmux-target` hands the
+new pane `SESSIONTOOLS_UP=up-TOKEN`, the launch's own token, and the hook
+runs `tmux wait-for -S` on that channel, on the pane's own server.
+
+- **Shell only.** No python starts. With the variable unset, as in any
+  session not placed by a `session start --wait`, it exits at once.
+- **On startup and resume only** (matcher `startup|resume`). The pane
+  keeps the variable, so a `/clear` or a compaction would signal again,
+  with nobody waiting, and leave the channel woken on the server.
+- **The wait.** The launcher waits on the channel itself
+  (`sessiontools.start.upwatch`), 5 s a round, and ends at the first
+  thing its caller must know, on one line:
+  - the signal: up, exit 0;
+  - the trust dialog ("Yes, I trust this folder") or the MCP approval
+    ("New MCP server found") on screen: exit 4, the line naming the keys
+    that answer it, none of them sent;
+  - none of these after 60 s: a slow start, exit 5;
+  - the pane closed, or dead (a launch refused in the window): exit 6.
+  A program state that says it runs (tmux 3.9: idle, working, done) is a
+  start too, for a seat whose plugin has no `up` verb yet.
+- **Why:** Claude Code fires no hook before its session starts, so the
+  prompts that come first tell nobody. A worker sat 7 minutes on them,
+  and a seat 7 hours.
+- **Why the caller waits:** a detached watcher cannot mail as the seat
+  that started it (sessionmail's inherited-identity guard drops its seat
+  words). An agent runs `session start --wait` as a background task, and
+  its exit wakes it.
+- A signal sent before the launcher waits is kept by tmux, so a fast
+  start is never missed.
+
+## The clear hook
+
+At SessionEnd, the verb `clear` unsets the pane's `@address`, `@parent`,
+`@ask` and `@ask_title`, so a pane whose session has ended no longer names
+it. The two ask keys are set by `hooks/atomnote-worktag`, atomnote's
+`worktag` hook; its header says how a host installs it.
+
+- **Shell only.** No python starts. It acts only with `TMUX` and
+  `TMUX_PANE` set, and unsets all four options in one tmux call.
+- **A `/clear` changes nothing** (reason `clear`): the pane keeps its
+  agent.
+- **Only its own pane.** It clears only while the pane's process
+  (`#{pane_pid}`) is the hook's own ancestor. Claude Code runs SessionEnd
+  after `respawn-pane -k` has already given the pane to the heir, and the
+  old session's hook must not clear the heir's options.
+- **Best effort.** A `kill -9` skips the hook, so a reader that needs the
+  truth joins the pane to a live session.
+
+## All four SessionStart hooks
 
 - A subagent's payload (`agent_id`) is silent. A `claude --agent`
   session carries `agent_type` without `agent_id`, and the hooks run
@@ -97,7 +157,8 @@ session id, seat, nickname, pane, call holder, seat-mates and key. See
 
 ## Known limitations
 
-- **After a bare `/clear`, the title shows the previous short id.** A
+- **After a bare `/clear`, the title shows the previous title,** with
+  the previous short id. A
   hook's title counts as a custom title, and a bare `/clear` starts a new
   session that keeps a custom title. Claude Code does not apply a hook's
   title on `clear`, so the hook cannot correct it there. The context

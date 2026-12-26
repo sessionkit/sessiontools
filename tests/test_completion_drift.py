@@ -146,7 +146,8 @@ def test_every_verb_and_nothing_else(script):
 
 def test_mail_and_the_disabled_verbs_are_never_offered(script):
     [top, ma, *disabled] = complete(script, [("",), ("ma",), *((v,) for v in cli.DISABLED)])
-    assert "mail" not in top and ma == []
+    assert "mail" not in top and "mail" not in ma
+    assert ma == ["maintainer"]
     assert not set(cli.DISABLED) & set(top)
     assert disabled == [[] for _ in cli.DISABLED]
 

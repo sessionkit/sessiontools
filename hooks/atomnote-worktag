@@ -1,0 +1,58 @@
+#!/bin/sh
+# atomnote-worktag - atomnote's `worktag` hook: shows the ask a seat is on as
+# the pane options @ask (its Message-ID, as given) and @ask_title.
+#
+#   worktag on|off SEAT SESSION ASK-ID TITLE
+#
+# It finds the row whose session_id is SESSION in one `session list --json`
+# call (the command in SESSIONTOOLS_SESSION_BIN, default `session`) and sets
+# (on) or unsets (off) both keys on that row's tmux_pane, on that row's
+# tmux_socket: a path goes to `tmux -S`, a bare server name to `tmux -L`, so
+# a pane on another server than $TMUX's is reached. SEAT is not read.
+#
+# Exit 0: done, or no row or no pane (nothing to do). Exit 1: `session list`,
+# its JSON or tmux failed. Exit 2: bad arguments.
+#
+# Not a plugin hook: hooks.json does not name it. It ships in the plugin's
+# hooks/ folder, and a host installs it once, as a link named `worktag`:
+#   ln -s /path/to/sessiontools/hooks/atomnote-worktag \
+#     ~/.config/atomnote/hooks/worktag
+# `session maintainer install` does not link it. Needs python3 for the JSON.
+usage() {
+  echo "usage: worktag on|off SEAT SESSION ASK-ID TITLE" >&2
+  exit 2
+}
+[ "$#" -eq 5 ] || usage
+state=$1 sid=$3 ask=$4 title=$5
+case "$state" in on | off) ;; *) usage ;; esac
+
+rows=$("${SESSIONTOOLS_SESSION_BIN:-session}" list --json </dev/null) || exit 1
+# "PANE SOCKET", or nothing when no row has this session or its row no pane.
+where=$(printf '%s\n' "$rows" | python3 -I -c 'import json, sys
+for row in json.load(sys.stdin):
+    if row.get("session_id") == sys.argv[1]:
+        if row.get("tmux_pane") and row.get("tmux_socket"):
+            print(row["tmux_pane"], row["tmux_socket"])
+        break' "$sid") || exit 1
+[ -n "$where" ] || exit 0
+pane=${where%% *} socket=${where#* }
+case "$socket" in */*) flag=-S ;; *) flag=-L ;; esac
+
+if [ "$state" = on ]; then
+  # tmux reads an argument's trailing `;` as a separator unless it is `\;`.
+  case "$ask" in *\;) ask="${ask%?}\\;" ;; esac
+  case "$title" in *\;) title="${title%?}\\;" ;; esac
+  tmux "$flag" "$socket" set-option -p -t "$pane" @ask "$ask" \; \
+    set-option -p -t "$pane" @ask_title "$title" </dev/null || exit 1
+else
+  # Off only clears the pane while it still shows this ask: an off for X that
+  # lands after an on for Y must not clear Y.
+  # display-message falls back to another pane when PANE is gone, so its own
+  # id comes back with the value, and a mismatch is a tmux failure.
+  shown=$(tmux "$flag" "$socket" display-message -p -t "$pane" '#{pane_id} #{@ask}' </dev/null) || exit 1
+  [ "${shown%% *}" = "$pane" ] || exit 1
+  [ "${shown#* }" = "$ask" ] || exit 0
+  tmux "$flag" "$socket" set-option -p -u -t "$pane" @ask \; \
+    set-option -p -u -t "$pane" @ask_title </dev/null || exit 1
+fi
+exit 0

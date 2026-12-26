@@ -164,9 +164,11 @@ def _say_schema(description: str, default: str, **extra: Any) -> dict:
 
 
 def schema() -> dict:
-    """The `session` tool's schema: the settle keys. Other `session` keys
+    """The `session` tool's schema: the settle keys, and a role seat's
+    (`role_settings`: maintainer and idle). Other `session` keys
     (docs/settings.md) are not in it yet, so it names no other key and
     refuses none. `session start` installs it (settings.install_own_schemas)."""
+    from sessiontools import role_settings
     from sessiontools.settings import X_ENV
     soft = {
         "description": ("The soft line: once at AT, then once more each EVERY past it. "
@@ -204,7 +206,8 @@ def schema() -> dict:
         "$id": f"{TOOL}.schema.json",
         "title": TOOL,
         "description": (f"Settings of the session tool, installed by `session start`. "
-                        f"Today it names the {ROOT} keys only. At any layer: "
+                        f"Today it names the {ROOT} keys and a role seat's "
+                        f"({role_settings.MAINTAINER}, {role_settings.IDLE}). At any layer: "
                         f"~/.sessionkit/tools/settings/{TOOL}.json (host), agent front matter "
                         f"settings: {{{TOOL}: {{{ROOT}: ...}}}} (agent), "
                         f"seats/<seat>/settings/{TOOL}.json (seat), "
@@ -217,6 +220,7 @@ def schema() -> dict:
                 "type": ["object", "null"],
                 "properties": {SOFT: soft, HARD: hard},
             },
+            **role_settings.properties(),
         },
     }
 

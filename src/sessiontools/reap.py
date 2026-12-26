@@ -43,6 +43,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from dataclasses import replace as dataclass_replace
 from pathlib import Path
 
 from sessiontools.claude_code import (
@@ -193,10 +194,13 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
     `index.lock` (git-status(1), BACKGROUND REFRESH), and the store is ONE
     repo every seat commits to. Every inherited `GIT_*` is
     dropped: a caller's `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` would
-    point the status at another repo, which could read clean."""
+    point the status at another repo, which could read clean.
+    `-c core.fsmonitor=false` is load-bearing too: a seat writes its own
+    repo, git runs a configured fsmonitor on `status`, and this runs as
+    whoever reaps."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update({"GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"})
-    return subprocess.run(["git", "--no-optional-locks", *args], cwd=cwd, env=env,
+    return subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args], cwd=cwd, env=env,
                           capture_output=True, text=True, timeout=GIT_SECONDS, check=False)
 
 
@@ -204,8 +208,15 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
 #: or user's setting can never HIDE unsaved work: `status.showUntrackedFiles
 #: =no` drops new files from --porcelain, and `diff.ignoreSubmodules` /
 #: `submodule.<name>.ignore` drop a dirty submodule. Config can cost a close,
-#: never cause one.
-STATUS_ARGS = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+#: never cause one. `--ignore-submodules=all`, not `none`: with `none` the
+#: status walks into a nested repo, whose config the seat wrote, and runs
+#: what that config names.
+#: `_git`'s `-c core.fsmonitor=false` reaches the nested repo too (git hands
+#: `-c` down), so each guard alone stops the fsmonitor route; `all` also keeps
+#: the walk out of the nested repo's other config.
+#: The cost (provisional): a gitlink's own
+#: dirt is not seen at a park. A nested repo never added still reads `??`.
+STATUS_ARGS = ("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all")
 
 
 #: A part of the tail is one of these.
@@ -225,10 +236,24 @@ class Part:
     detail: str = ""
 
 
-def _porcelain(where: str, args: list[str], cwd: Path, git: Git) -> Part:
-    """One `git status --porcelain`, as a Part."""
+def _git_dir_args(folder: Path) -> list[str]:
+    """`--git-dir FOLDER/.git --work-tree FOLDER` when FOLDER holds a `.git`,
+    a folder or a file; else nothing. With them git discovers nothing, so a
+    `.git` that is not a git folder fails the read. Discovery would walk up
+    to the repo above, which may ignore FOLDER and read it clean, or take
+    FOLDER itself for a bare repo, whose `config` (a `core.worktree`, a
+    clean filter) the seat wrote."""
+    top = folder.absolute()
+    dot = top / ".git"
+    return ["--git-dir", str(dot), "--work-tree", str(top)] if os.path.lexists(dot) else []
+
+
+def _porcelain(where: str, args: list[str], cwd: Path, git: Git,
+               whole: bool = False) -> Part:
+    """One `git status --porcelain`, as a Part: by CWD's own `.git` when it
+    has one (`_git_dir_args`)."""
     try:
-        done = git([*STATUS_ARGS, *args], cwd)
+        done = git([*_git_dir_args(cwd), *STATUS_ARGS, *args], cwd)
     except (OSError, subprocess.SubprocessError) as e:
         return Part(where, PART_UNREADABLE, f"{where} unreadable ({type(e).__name__})")
     if done.returncode != 0:
@@ -238,8 +263,9 @@ def _porcelain(where: str, args: list[str], cwd: Path, git: Git) -> Part:
     lines = [ln for ln in (done.stdout or "").splitlines() if ln.strip()]
     if not lines:
         return Part(where, PART_CLEAN)
-    shown = ", ".join(" ".join(ln.split()) for ln in lines[:TAIL_PATHS])
-    more = f" +{len(lines) - TAIL_PATHS} more" if len(lines) > TAIL_PATHS else ""
+    cut = len(lines) if whole else TAIL_PATHS
+    shown = ", ".join(" ".join(ln.split()) for ln in lines[:cut])
+    more = f" +{len(lines) - cut} more" if len(lines) > cut else ""
     return Part(where, PART_DIRTY, f"{where} dirty: {shown}{more}")
 
 
@@ -264,7 +290,8 @@ def _own_repo(worktree: Path, git: Git) -> tuple[bool, str]:
     return True, ""
 
 
-def tail_parts(task_dir: Path, git: Git = _git, label: str = "store") -> list[Part]:
+def tail_parts(task_dir: Path, git: Git = _git, label: str = "store",
+               whole: bool = False) -> list[Part]:
     """Each read of the tail at TASK_DIR, as a Part: its `worktree/` (when it
     has one, and only as a repo of its own), then the repo that holds
     TASK_DIR at `-- .`, named LABEL. Takes no lock and writes nothing."""
@@ -272,9 +299,9 @@ def tail_parts(task_dir: Path, git: Git = _git, label: str = "store") -> list[Pa
     worktree = task_dir / "worktree"
     if worktree.is_dir():
         own, detail = _own_repo(worktree, git)
-        parts.append(_porcelain("worktree", [], worktree, git) if own
+        parts.append(_porcelain("worktree", [], worktree, git, whole) if own
                      else Part("worktree", PART_UNREADABLE, detail))
-    parts.append(_porcelain(label, ["--", "."], task_dir, git))
+    parts.append(_porcelain(label, ["--", "."], task_dir, git, whole))
     return parts
 
 
@@ -401,6 +428,14 @@ VERIFY_STEP = 0.1
 CLOSED = "closed"
 SKIPPED = "kept"
 FAILED = "failed"
+#: The idle class's two mails: the nudge to settle, and a KEEP told once.
+NUDGED = "nudged"
+TOLD = "told"
+#: The idle class's ask (v6): work your top ask, or park.
+ASKED = "asked"
+#: The idle class's own verdicts (`idle.NUDGE`, `idle.ASK`), spelled here for the render.
+NUDGE = "NUDGE"
+ASK = "ASK"
 
 
 def close_seat(socket: str, pane: str) -> tuple[bool, str]:
@@ -583,13 +618,21 @@ class World:
     launchers: Callable[[], Launchers] = installed_launchers
     close: Callable[[str, str], tuple[bool, str]] = close_seat
     sleep: Callable[[float], None] = time.sleep
+    #: `--class idle`: the mail (None: `idle.send`) and what the class reads
+    #: (None: the real reads, `idle.Class()`).
+    send: Callable[..., tuple[bool, str]] | None = None
+    idle_class: object = None
+    #: After a parked maintainer seat's close: `session maintainer start`
+    #: (None: `start.run_session(["maintainer", "start"], env)`).
+    starter: Callable[[Mapping[str, str]], tuple[int, str, str]] | None = None
 
 
 @dataclass(frozen=True)
 class Act:
     verdict: Verdict        # the listed row the act was asked for
-    outcome: str            # CLOSED, SKIPPED or FAILED
+    outcome: str            # CLOSED, SKIPPED or FAILED (the idle class: NUDGED, TOLD too)
     why: str
+    klass: str = ""         # the class that acted, when not the task class
 
     def line(self) -> str:
         r = self.verdict.row
@@ -648,10 +691,15 @@ def verify(socket: str, pane: str, watch: dict[int, Proc], w: World) -> list[str
     return left
 
 
-def act(v: Verdict, limit: int, w: World) -> Act:
+#: A class's judge, as `act` re-runs it: (row, table, now, listeners, shared).
+Judge = Callable[[Row, dict, float, object, tuple], Verdict]
+
+
+def act(v: Verdict, limit: int, w: World, judge_fn: Judge | None = None) -> Act:
     """`--yes` on one listed seat: re-measure every gate, then close it, then
     verify. Stops at the first gate that fails, and says why. The list is
-    advice; this is the act."""
+    advice; this is the act. JUDGE_FN is another class's judge (`--class
+    idle`): it replaces the task gates, and every other step is the same."""
     if v.verdict != CLOSE:
         return Act(v, SKIPPED, v.why)
     was = v.row
@@ -676,8 +724,11 @@ def act(v: Verdict, limit: int, w: World) -> Act:
         return skip(f"no longer idle past {fmt_duration(limit)} (state {s.state})")
     # The fresh verdict re-runs every gate, the tail (2) included.
     listeners = w.listeners()
-    fresh = judge(row, w.table(), now, listeners, w.tail_check,
-                  sharers(rows).get(sid, ()))
+    if judge_fn is None:
+        fresh = judge(row, w.table(), now, listeners, w.tail_check,
+                      sharers(rows).get(sid, ()))
+    else:
+        fresh = judge_fn(row, w.table(), now, listeners, sharers(rows).get(sid, ()))
     if fresh.verdict != CLOSE:
         return skip(fresh.why)
 
@@ -751,6 +802,8 @@ def log_act(a: Act, now: float | None = None, env: Mapping[str, str] | None = No
     from sessiontools import settings
     r = a.verdict.row
     task = a.verdict.task.task_id if a.verdict.task else "-"
+    if a.klass:
+        task = f"class:{a.klass}"
     when = datetime.fromtimestamp(time.time() if now is None else now).astimezone()
     fields = [when.isoformat(timespec="seconds"), r.short, r.name, task,
               f"{r.tmux_socket}:{r.tmux_pane}", a.outcome, " ".join(a.why.split())]
@@ -768,9 +821,12 @@ def log_act(a: Act, now: float | None = None, env: Mapping[str, str] | None = No
 NAME_WIDTH = 40
 
 
-def render_table(verdicts: list[Verdict], limit: int, acting: bool = False) -> str:
+def render_table(verdicts: list[Verdict], limit: int, acting: bool = False,
+                 klass: str = "") -> str:
     if not verdicts:
         tail_word = "" if acting else " dry run:"
+        if klass:
+            return f"No idle seat in the {klass} class.{tail_word} nothing was done."
         return f"No seat idle past {fmt_duration(limit)}.{tail_word} nothing was done."
     width = min(NAME_WIDTH, max(len("NAME"), *(len(v.row.name) for v in verdicts)))
     lines = [f"{'SHORT':9} {'NAME':{width}} {'IDLE':>6}  {'VERDICT':7}  WHY"]
@@ -778,11 +834,16 @@ def render_table(verdicts: list[Verdict], limit: int, acting: bool = False) -> s
         lines.append(f"{v.row.short:9} {v.row.name[:width]:{width}} "
                      f"{fmt_duration(v.idle_s):>6}  {v.verdict:7}  {v.why}")
     closing = sum(v.verdict == CLOSE for v in verdicts)
+    nudging = sum(v.verdict == NUDGE for v in verdicts)
+    asking = sum(v.verdict == ASK for v in verdicts)
+    kept = len(verdicts) - closing - nudging - asking
+    nudges = f", {nudging} to nudge" if nudging else ""
+    nudges += f", {asking} to ask" if asking else ""
     if acting:
-        lines.append(f"--yes: {closing} to close, {len(verdicts) - closing} kept. "
+        lines.append(f"--yes: {closing} to close{nudges}, {kept} kept. "
                      "Each is re-checked at the act.")
     else:
-        lines.append(f"dry run: {closing} would close, {len(verdicts) - closing} kept. "
+        lines.append(f"dry run: {closing} would close{nudges}, {kept} kept. "
                      "Nothing was done.")
     return "\n".join(lines)
 
@@ -832,9 +893,24 @@ its line up to the pane and every descendant dead; a read that fails is
 kill closes its window, and a session's last its session: a human attached
 there sees it end. Each act is one line in ~/.sessionkit/tools/log/reap.log.
 
+--class idle is another class: role seats, those whose OWN settings (agent
+file, seat or session layer) carry idle.close_min, and seats whose own
+settings carry idle.ask_min alone, which are asked and never nudged or
+closed; a seat with no ask of its own to take is not asked. No others. No task
+is read. A seat that parked (session park --check exits 0, or 1 with mail
+the only check not at PASS and no unread mail the pager woke it for) reads
+CLOSE once its work ended idle.close_min ago. One that did not is NUDGEd
+once at idle.nudge_min, then at idle.close_min from that idle start reads
+CLOSE when idle.unparked is close and park's tree and work checks pass,
+else KEEP, mailed once to idle.keep_mail_to (else the store's box).
+--nudge sends those mails; without it nothing is mailed. --now SHORT
+closes that one seat now when tree and work pass. The close is the same
+act as above. More: docs/session-reap-idle.md.
+
 Exit 0: a clean read, and every act closed and verified. 1: a --yes act was
-refused at a gate, or a close did not verify. 2: a usage error, including a
-SHORT that is not the session-id prefix of exactly one listed seat."""
+refused at a gate, a close did not verify, or (--class idle) a mail could
+not be sent. 2: a usage error, including a SHORT that is not the session-id
+prefix of exactly one listed seat."""
 
 
 def select(verdicts: list[Verdict], shorts: list[str]) -> tuple[list[Verdict], str | None]:
@@ -869,6 +945,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="the same rows as JSON")
     p.add_argument("--yes", action="store_true",
                    help="act: close the CLOSE rows, each re-checked at the act")
+    p.add_argument("--class", dest="klass", choices=("idle",), default=None,
+                   help="idle: only seats whose own settings carry idle.close_min (or "
+                        "idle.ask_min alone: ask only), judged "
+                        "by their park and their idle time, not by a task")
+    p.add_argument("--nudge", action="store_true",
+                   help="with --class idle: send the mails (the one nudge to settle, and a "
+                        "KEEP told once); without it they are only listed")
+    p.add_argument("--now", action="store_true",
+                   help="with --class idle and one SHORT: close that seat now when its "
+                        "tree and work are clean, whatever its idle time")
+    p.add_argument("--ends", action="store_true",
+                   help="send an end atom for each session on this host found dead, "
+                        "and only that")
     return p
 
 
@@ -881,6 +970,12 @@ def main(argv: list[str], rows: Callable[[], list[Row]] | None = None,
     `pane_state.listeners` setting, and the real tmux close."""
     p = build_parser()
     a = p.parse_args(argv)
+    if a.ends:
+        if (a.short or a.idle is not None or a.json or a.yes or a.klass is not None
+                or a.nudge or a.now):
+            p.error("--ends takes no other flag")
+        from sessiontools import end
+        return end.main(["sweep"])
     try:
         limit = parse_idle(a.idle) if a.idle is not None else DEFAULT_IDLE_SECONDS
     except ValueError as e:
@@ -900,6 +995,15 @@ def main(argv: list[str], rows: Callable[[], list[Row]] | None = None,
         world = World(rows=rows, table=table, listeners=listeners)
         if now is not None:
             world.now = lambda: now
+    if a.klass is None and (a.nudge or a.now):
+        p.error("--nudge and --now go with --class idle")
+    if a.klass is not None:
+        if a.idle is not None:
+            p.error("--idle is the task class's limit: the idle class reads each seat's "
+                    "own idle.nudge_min and idle.close_min")
+        if a.now and len(a.short) != 1:
+            p.error("--now takes exactly one SHORT")
+        return _idle_class(a, p, world)
     verdicts = plan(world.rows(), world.table(), world.now(), limit, world.listeners(),
                     world.tail_check)
     if a.short:
@@ -925,3 +1029,155 @@ def main(argv: list[str], rows: Callable[[], list[Row]] | None = None,
     if a.json:
         print(render_json(verdicts, acts))
     return 0 if all(x.outcome == CLOSED for x in acts) else 1
+
+
+def after_park_close(seat: str | None, env: Mapping[str, str],
+                     world: World) -> str | None:
+    """After the close of a STORE+maintainer seat: run the starter once and
+    say its last line, or that it failed, then each store it skipped (its
+    `STORE: SKIP: why` lines on stderr: a store it could not read is no
+    "nothing started"). Never raises."""
+    if not seat or not seat.endswith("+maintainer"):
+        return None
+    from sessiontools.maintainer import start
+    try:
+        code, out, err = (world.starter or (lambda e: start.run_session(
+            ["maintainer", "start"], e)))(env)
+        if code == 0:
+            last = next((x.strip() for x in reversed((out or "").splitlines())
+                         if x.strip()), "")
+            skipped = [x.strip() for x in (err or "").splitlines() if ": SKIP: " in x]
+            return "; ".join([f"starter ran: {last or 'nothing started'}", *skipped])
+        line = next((x.strip() for x in (err or "").splitlines() if x.strip()), "")
+        return f"starter failed (exit {code})" + (f": {line}" if line else "")
+    except Exception as e:  # noqa: BLE001
+        return f"starter failed ({type(e).__name__})"
+
+
+def _idle_class(a: argparse.Namespace, p: argparse.ArgumentParser, world: World) -> int:
+    """`session reap --class idle [--yes] [--nudge] [--now SHORT]` (`idle`).
+    Without --yes nothing is closed; without --nudge nothing is mailed and
+    no record is written. Exit as the task class: 1 when an act was refused
+    or a close did not verify, or a mail could not be sent."""
+    from sessiontools import idle
+    cls = world.idle_class or idle.Class()
+    cls.now = a.now
+    rows = world.rows()
+    table, now, listeners = world.table(), world.now(), world.listeners()
+    shared = sharers(rows)
+    # --now lists a busy seat too (it is named, and KEEP says why); the
+    # tick lists every member that is idle at all, and each seat's own
+    # times decide.
+    members = [r for r in rows if cls.member(r)[0]]
+    limit = -1 if a.now else 0
+    verdicts = [cls.judge(r, table, now, listeners, shared.get(r.session.id, ()))
+                for r in listed(members, now, limit)]
+    if a.short:
+        verdicts, error = select(verdicts, a.short)
+        if error:
+            p.error(error)
+    if not a.yes and not a.nudge:
+        print(render_json(verdicts) if a.json
+              else render_table(verdicts, limit, klass="idle"))
+        return 0
+    if not a.json:
+        print(render_table(verdicts, limit, acting=a.yes, klass="idle"), flush=True)
+    from sessiontools import settings
+    send = world.send or idle.send
+    env = cls.reads.env
+    acts: list[Act] = []
+    ok = True
+
+    def record(done: Act) -> None:
+        log_act(done, world.now())
+        acts.append(done)
+        if not a.json:
+            print(done.line(), flush=True)
+
+    for v in verdicts:
+        sid, s = v.row.session.id, v.row.session
+        j = cls.judged.get(sid)
+        if a.nudge and j is not None and not a.now:
+            t = cls.members.get(sid)
+            if j.parked is not None and j.parked.parked:
+                idle.clear_state(sid, env)
+            if v.verdict == idle.NUDGE and t is not None and j.state is not None:
+                # The record first: a nudge that is sent and not recorded
+                # would be sent again every tick.
+                try:
+                    idle.write_state(sid, j.state, env)
+                except OSError as e:
+                    record(Act(v, FAILED, f"nudge not sent: idle.json not written "
+                                          f"({type(e).__name__})", "idle"))
+                    ok = False
+                    continue
+                body = (idle.unclean_body(s.name, j.unclean) if j.unclean is not None
+                        else idle.nudge_body(s.name, t))
+                subject = (idle.UNCLEAN_SUBJECT if j.unclean is not None
+                           else idle.NUDGE_SUBJECT)
+                sent, why = send(sid, subject, body, s.name)
+                record(Act(v, NUDGED if sent else FAILED,
+                           v.why if sent else f"nudge not sent: {why}", "idle"))
+                ok = ok and sent
+            elif v.verdict == idle.ASK and t is not None and j.state is not None:
+                # The record first, as the nudge's: asked_at makes it once a stretch.
+                try:
+                    idle.write_state(sid, j.state, env)
+                except OSError as e:
+                    record(Act(v, FAILED, f"ask not sent: idle.json not written "
+                                          f"({type(e).__name__})", "idle"))
+                    ok = False
+                    continue
+                # The asks after the record: a seat with none to take is
+                # read once a stretch, not every tick (31 to 61 s a read).
+                ask_rows, ask_unread = cls.asks_of(v.row)
+                if ask_unread is None and not ask_rows:
+                    # Not woken for nothing (design check 3).
+                    record(Act(v, SKIPPED, "not asked: no ask to take, each open ask "
+                                           "waits on the user", "idle"))
+                    continue
+                sent, why = send(sid, idle.ASK_SUBJECT.format(t.ask_min),
+                                 idle.ask_body(s.name, t, cls.week(), ask_rows, ask_unread),
+                                 s.name)
+                record(Act(v, ASKED if sent else FAILED,
+                           v.why if sent else f"ask not sent: {why}", "idle"))
+                ok = ok and sent
+            elif v.verdict == KEEP and j.tell and j.state is not None:
+                to = (t.mail_to if t else None) or idle.store_box(s.name)
+                if to is None:
+                    record(Act(v, FAILED, "KEEP not mailed: no idle.keep_mail_to, and the "
+                                          "seat's name names no store", "idle"))
+                    ok = False
+                    continue
+                gap = "" if t and t.mail_to else " (no idle.keep_mail_to: the store's box)"
+                try:
+                    idle.write_state(sid, dataclass_replace(j.state, told_at=world.now()), env)
+                except OSError as e:
+                    record(Act(v, FAILED, f"KEEP not mailed: idle.json not written "
+                                          f"({type(e).__name__})", "idle"))
+                    ok = False
+                    continue
+                sent, why = send(to, f"Kept, not parked: {s.name or v.row.short}",
+                                 idle.keep_body(s.name, v.row.short, v.why), s.name)
+                record(Act(v, TOLD if sent else FAILED,
+                           f"to {to}{gap}" if sent else f"KEEP not mailed to {to}: {why}",
+                           "idle"))
+                ok = ok and sent
+        if a.yes and (v.verdict == CLOSE or (a.short and v.verdict not in (idle.NUDGE,
+                                                                             idle.ASK))):
+            seat = settings.identity(sid, env)[1]
+            done = act(v, limit, world, cls.judge)
+            why, more = done.why, None
+            if done.outcome == CLOSED:
+                more = after_park_close(seat, env, world)
+                if more is not None:
+                    why = f"{why}; {more}"
+            done = Act(done.verdict, done.outcome, why, "idle")
+            record(done)
+            if more is not None and not a.json:
+                # A close's own line carries no why: say the starter's words.
+                print(f"  {more}", flush=True)
+            ok = ok and done.outcome == CLOSED
+    if a.json:
+        print(render_json(verdicts, [x for x in acts]))
+    return 0 if ok else 1

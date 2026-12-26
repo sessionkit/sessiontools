@@ -212,7 +212,7 @@ def test_a_subagents_call_is_not_silenced():
     ({"CLAUDE_CODE_AGENT": ""}, False),
     ({"CLAUDE_CODE_SESSION_ATTENDED": "1"}, False),    # seats carry it too: not a marker
     ({"TASKMASTER_ROLE": "worker"}, True),
-    ({"CLAUDE_CODE_AGENT": "wimo"}, True),
+    ({"CLAUDE_CODE_AGENT": "wren"}, True),
     ({**SEAT, "SESSIONTOOLS_HOOK_HIDDEN_FAILURE": "off"}, False),
     ({**SEAT, "SESSIONTOOLS_HOOK_HIDDEN_FAILURE": "OFF"}, False),
     ({**SEAT, "SESSIONTOOLS_HOOK_HIDDEN_FAILURE": "0"}, False),

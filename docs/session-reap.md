@@ -92,11 +92,17 @@ gate fails, its reason is the one shown:
   token too, so a seat named for a role and launched inside a task's
   directory is KEEP. A name with no `+`
   leaves the cwd to decide.
-- **Gate 7.** reap runs `git --no-optional-locks status --porcelain
-  --untracked-files=normal --ignore-submodules=none` in two places: the
-  task's `worktree/`, if it exists, and the store, for the task directory.
+- **Gate 7.** reap runs `git --no-optional-locks -c core.fsmonitor=false
+  status --porcelain --untracked-files=normal --ignore-submodules=all` in
+  two places: the task's `worktree/`, if it exists, and the store, for the
+  task directory.
   - `worktree/` must be a repo of its own. One with no `.git` reads as
     unreadable, because git would walk up to the store, which ignores it.
+  - A folder that holds a `.git`, a folder or a file, is read with
+    `--git-dir FOLDER/.git --work-tree FOLDER`, so git discovers nothing.
+    A `.git` that is not a git folder reads as unreadable. Discovery would
+    walk up to the repo above, which may ignore the folder, or read the
+    folder itself as a bare repo whose config the seat wrote.
   - The status takes no lock, so a dry run can never make another seat's
     commit fail. Every inherited `GIT_*` variable is dropped, and each
     `git` gets 10 s.
@@ -228,8 +234,9 @@ choice changes.
   seat.
 - **A process outside the session holding the pane's terminal open** has
   not been measured, and is out of scope.
-- **The limit is per run (`--idle`).** There is no per-host or per-seat
-  setting, and no nudge to settle: those are not built.
+- **The limit is per run (`--idle`).** The task class has no per-host or
+  per-seat setting and no nudge to settle. A role seat's own times and its
+  nudge are the idle class, `--class idle` ([closing a role seat][idle]).
 - **The `session` skill does not teach `reap`.** `tests/test_plugin.py`
   holds it in `HELD` until that is decided.
 
@@ -255,6 +262,7 @@ process, a sidecar, a task README, and a fake `tm` launcher on the test's
 PATH. Unit tests inject the listing and the process table, so they never
 read the host's real seats. See [building and testing][building].
 
+[idle]: session-reap-idle.md
 [why-kill-pane]: #why-kill-pane-stands-in-for-the-standdown-path
 [limits]: #limits-known-and-accepted-for-v1
 [pane-state]: pane-state-signal.md

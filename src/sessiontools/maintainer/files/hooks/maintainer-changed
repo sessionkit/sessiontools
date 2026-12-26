@@ -1,0 +1,3 @@
+#!/bin/sh
+# atom's maintainer-changed hook: set up or take down a store's maintainer seat.
+exec session maintainer changed "$@"

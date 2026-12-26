@@ -4,7 +4,9 @@ A pane id is per SERVER, not per machine: `%4` on the default server and
 `%4` on `tm-store-work` were live at the same moment (measured 2030-06-09).
 So a pane is only an address with its server, and `locate` returns both.
 The socket DIRECTORY is the registry: tmux names each file after the `-L`
-name. Default first, because most seats live there.
+name. Default first, because most seats live there. A server shared between
+accounts is a socket in `realm_dir()`, outside any uid's directory: it is
+named by its full path, and a socket with a `/` is `-S PATH`.
 
 A socket FILE is not a server: a server that died leaves its file behind,
 and a host collects them (1034 files, 6 live servers on one host,
@@ -33,18 +35,33 @@ TMUX_BIN = shutil.which("tmux") or "tmux"
 NO_SERVER = frozenset({errno.ECONNREFUSED, errno.ENOENT, errno.ENOTSOCK})
 #: A live server answers a local connect at once; this only bounds a wedged one.
 KNOCK_SECONDS = 0.5
+#: Where servers shared between accounts keep their sockets, unless the
+#: `session` setting `tmux.realm-dir` names another folder.
+REALM_DIR = "/Users/Shared/tmux"
+
+
+def socket_flag(socket: str) -> list[str]:
+    """How tmux is told which server: a SOCKET with a `/` is a socket path
+    (`-S`), else a name (`-L`)."""
+    return ["-S" if "/" in socket else "-L", socket]
 
 
 def run(arguments: list[str], socket: str | None = None,
         env: Mapping[str, str] | None = None,
         timeout: float | None = None) -> subprocess.CompletedProcess:
-    """One tmux call, the package's only one. SOCKET names a server (`-L`);
+    """One tmux call, the package's only one. SOCKET names a server (`-L`),
+    or with a `/` is its socket's path (`-S`);
     None is the AMBIENT server ($TMUX, else default) - what a process in a
     pane wants when it acts on its own pane. A refusal is the returncode;
     a missing tmux raises OSError, a hung one TimeoutExpired."""
-    command = [TMUX_BIN, *(["-L", socket] if socket else []), *arguments]
+    command = [TMUX_BIN, *(socket_flag(socket) if socket else []), *arguments]
     return subprocess.run(command, capture_output=True, text=True, env=env,
                           timeout=timeout, check=False)
+
+
+def session_name(store: str) -> str:
+    """The tmux session for STORE: each `.` and `:` made `_`."""
+    return store.replace(".", "_").replace(":", "_")
 
 
 #: Separates the commands of one tmux call: an argument that is exactly `;`.
@@ -92,17 +109,59 @@ def answers(path: Path) -> bool:
     return True
 
 
-def sockets() -> list[str]:
-    """Every LIVE tmux server's `-L` name, "default" first. A socket file
-    no server answers is skipped without forking tmux; a folder that cannot
-    be read is ["default"], the one server worth one try."""
-    base = Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}"
+def realm_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The folder of shared sockets: the `session` setting `tmux.realm-dir`,
+    else REALM_DIR. Nothing a settings file holds raises out of here."""
+    from sessiontools import settings
+    try:
+        merged, _o, _l, _v = settings.merge(settings.sources("session", None, env=env))
+        value = merged.get("tmux", {}).get("realm-dir")
+    except Exception:  # noqa: BLE001 - a bad file reads as nothing configured
+        value = None
+    return Path(value if isinstance(value, str) and value else REALM_DIR)
+
+
+def sockets(env: Mapping[str, str] | None = None) -> list[str]:
+    """Every LIVE tmux server: first the `-L` names in this uid's socket
+    folder, "default" first, then the full socket paths in `realm_dir(env)`,
+    sorted. A socket file no server answers is skipped without forking tmux.
+    A uid folder that cannot be read counts as ["default"], the one server
+    worth one try; a realm folder that cannot be read adds nothing."""
+    env = os.environ if env is None else env
+    return _named_sockets(env) + _realm_sockets(env)
+
+
+def socket_uid(path: str) -> int | None:
+    """The uid that owns the socket at PATH; None when it cannot be stat'ed."""
+    try:
+        return os.stat(path).st_uid
+    except OSError:
+        return None
+
+
+def own_sockets(env: Mapping[str, str] | None = None) -> list[str]:
+    """`sockets(env)`, in order, minus every socket PATH another uid owns (or
+    that cannot be stat'ed). A name is always kept: it lives in this uid's own
+    folder."""
+    return [s for s in sockets(env) if "/" not in s or socket_uid(s) == os.getuid()]
+
+
+def _named_sockets(env: Mapping[str, str]) -> list[str]:
+    base = Path(env.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}"
     try:
         files = sorted(base.iterdir())
     except OSError:
         return ["default"]
     names = [p.name for p in files if _is_socket(p) and answers(p)]
     return sorted(names, key=lambda n: n != "default")
+
+
+def _realm_sockets(env: Mapping[str, str]) -> list[str]:
+    try:
+        files = list(realm_dir(env).iterdir())
+    except OSError:
+        return []
+    return sorted(str(p) for p in files if _is_socket(p) and answers(p))
 
 
 def _is_socket(path: Path) -> bool:
@@ -112,6 +171,53 @@ def _is_socket(path: Path) -> bool:
         return stat.S_ISSOCK(path.stat().st_mode)
     except OSError:
         return False
+
+
+def _socket_kind(path: Path) -> bool | None:
+    """`_is_socket` for a reader that must not guess: True a socket, False
+    not one (or gone since the listing: tmux unlinks a dead socket), None
+    when the stat fails any other way, a permission say: unknown."""
+    try:
+        return stat.S_ISSOCK(path.stat().st_mode)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+
+
+def start_commands(env: Mapping[str, str] | None = None) -> list[str] | None:
+    """Every pane's start command on every live server: the `-L` names in
+    this uid's socket folder, and the socket paths in `realm_dir(env)`,
+    whoever owns them. None when that cannot be known: a folder is there
+    but cannot be listed, a socket in it cannot be stat'ed, or a live server
+    does not give its panes. A server on a hand-made `-S` path outside
+    `realm_dir` is not found, so a dir only such a pane names can be swept.
+    Unlike `sockets()`, nothing unreadable ever reads as empty."""
+    env = os.environ if env is None else env
+    base = Path(env.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}"
+    found: list[str] = []
+    for folder, by_name in ((base, True), (realm_dir(env), False)):
+        try:
+            files = sorted(folder.iterdir())
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        for path in files:
+            kind = _socket_kind(path)
+            if kind is None:
+                return None
+            if not (kind and answers(path)):
+                continue
+            try:
+                out = run(["list-panes", "-a", "-F", "#{pane_start_command}"],
+                          path.name if by_name else str(path), timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                return None
+            if out.returncode != 0:
+                return None
+            found += [line for line in out.stdout.splitlines() if line]
+    return found
 
 
 def panes(socket: str) -> dict[int, str]:

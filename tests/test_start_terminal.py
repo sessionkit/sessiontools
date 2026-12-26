@@ -19,7 +19,7 @@ import io
 
 import pytest
 from start_support import launch_e2e
-from test_start_singleton import SEAT, e2e_path, message_stub, on_macos
+from test_start_singleton import SEAT, e2e_path, message_stub
 
 from sessiontools import start
 from sessiontools.start import run
@@ -126,6 +126,7 @@ def test_a_launch_with_no_terminal_is_refused_and_nothing_runs(tmp_path):
     assert not sessions.exists() or not list(sessions.iterdir()), "minted an identity"
 
 
+@pytest.mark.needs_host
 def test_the_same_launch_at_a_terminal_runs(tmp_path):
     result, record, _work = launch_e2e(tmp_path, "scout", "hello")
     assert result.returncode == 0, result.stderr
@@ -148,7 +149,6 @@ def test_a_dry_run_with_no_terminal_reports(tmp_path):
     assert not (record / "argv").exists()
 
 
-@on_macos
 def test_a_bare_start_with_no_terminal_takes_no_seat(tmp_path):
     """The default seat's road comes after the refusal: no gate line, no
     claim. (At a terminal, the same launch takes the seat:

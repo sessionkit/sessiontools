@@ -169,6 +169,7 @@ def begin_login(d: dict) -> dict:
 # --- the whole path ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("alg", [passkey.ES256, passkey.RS256])
+@pytest.mark.needs_localhost
 def test_code_then_enrol_then_a_passkey_opens_the_door(door, alg):
     device = Authenticator(alg=alg)
     token = code_login(door)
@@ -201,6 +202,7 @@ def test_code_then_enrol_then_a_passkey_opens_the_door(door, alg):
     assert r.status == 403 and "pairing-code" in got["error"]
 
 
+@pytest.mark.needs_localhost
 def test_the_script_is_a_file_the_login_may_load(door):
     r, js, _ = req(door, "GET", server.PASSKEY_JS_PATH)
     assert r.status == 200 and r.getheader("Content-Type").startswith("text/javascript")
@@ -210,11 +212,13 @@ def test_the_script_is_a_file_the_login_may_load(door):
 
 # --- who may add a passkey ----------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_no_session_may_not_enrol(door):
     r, _, _ = req(door, "POST", "/passkey/enrol/begin", body={})
     assert r.status == 401
 
 
+@pytest.mark.needs_localhost
 def test_a_session_older_than_the_code_window_may_not_enrol(door, monkeypatch):
     token = code_login(door)
     later = door["store"]._now() + auth.CODE_TTL
@@ -225,6 +229,7 @@ def test_a_session_older_than_the_code_window_may_not_enrol(door, monkeypatch):
     assert r.status == 403 and "session web pair" in got["error"]
 
 
+@pytest.mark.needs_localhost
 def test_a_session_from_before_via_was_kept_may_not_enrol(door):
     token = code_login(door)
     path = door["store"].directory / auth.SESSIONS_FILE
@@ -236,6 +241,7 @@ def test_a_session_from_before_via_was_kept_may_not_enrol(door):
     assert not door["store"].may_enrol(token)
 
 
+@pytest.mark.needs_localhost
 def test_the_address_has_no_passkey(door):
     token = code_login(door, host=door["addr"])
     r, page, _ = req(door, "GET", "/", host=door["addr"], cookie=token)
@@ -244,6 +250,7 @@ def test_the_address_has_no_passkey(door):
     assert r.status == 404
 
 
+@pytest.mark.needs_localhost
 def test_an_enrol_challenge_is_bound_to_its_session(door):
     a, b = code_login(door), code_login(door)
     r, _, offer = req(door, "POST", "/passkey/enrol/begin", cookie=a, body={})
@@ -253,6 +260,7 @@ def test_an_enrol_challenge_is_bound_to_its_session(door):
 
 
 @pytest.mark.parametrize("bad", ["origin", "rp", "no-uv", "type", "frame", "alg", "key"])
+@pytest.mark.needs_localhost
 def test_a_bad_registration_keeps_nothing(door, bad):
     device = Authenticator()
     token = code_login(door)
@@ -283,6 +291,7 @@ def kept(door) -> dict:
 
 
 @pytest.mark.parametrize("bad", ["signature", "origin", "rp", "no-uv", "unknown", "type"])
+@pytest.mark.needs_localhost
 def test_a_bad_assertion_opens_nothing(kept, bad):
     device = kept["device"]
     offer = begin_login(kept)
@@ -303,6 +312,7 @@ def test_a_bad_assertion_opens_nothing(kept, bad):
     assert r.status == 403 and got["error"] and r.getheader("Set-Cookie") is None
 
 
+@pytest.mark.needs_localhost
 def test_a_challenge_works_once(kept):
     offer = begin_login(kept)
     msg = kept["device"].get(offer)
@@ -312,6 +322,7 @@ def test_a_challenge_works_once(kept):
     assert r.status == 403 and "already used" in got["error"]
 
 
+@pytest.mark.needs_localhost
 def test_an_enrol_challenge_never_signs_in(kept):
     token = code_login(kept)
     r, _, offer = req(kept, "POST", "/passkey/enrol/begin", cookie=token, body={})
@@ -319,6 +330,7 @@ def test_an_enrol_challenge_never_signs_in(kept):
     assert r.status == 403
 
 
+@pytest.mark.needs_localhost
 def test_a_passkey_login_needs_the_doors_own_origin(kept):
     offer = begin_login(kept)
     r, _, _ = req(kept, "POST", "/login/passkey/finish", origin=f"http://{NAME}",
@@ -326,6 +338,7 @@ def test_a_passkey_login_needs_the_doors_own_origin(kept):
     assert r.status == 403
 
 
+@pytest.mark.needs_localhost
 def test_a_removed_passkey_opens_nothing(kept):
     offer = begin_login(kept)
     msg = kept["device"].get(offer)
@@ -334,6 +347,7 @@ def test_a_removed_passkey_opens_nothing(kept):
     assert r.status == 404 and "pairing code" in got["error"]
 
 
+@pytest.mark.needs_localhost
 def test_a_passkey_is_for_its_own_name_only(kept, monkeypatch):
     other = "phone.tail1234.example.net"
     monkeypatch.setattr(kept["srv"], "front", auth.Front(port=kept["port"], names=(NAME, other)))
@@ -344,6 +358,7 @@ def test_a_passkey_is_for_its_own_name_only(kept, monkeypatch):
     assert r.status == 404
 
 
+@pytest.mark.needs_localhost
 def test_a_body_that_is_not_a_json_object_is_refused(kept):
     begin_login(kept)
     for body in (b"[1]", b"{", b"", b"x" * (server.MAX_JSON + 1)):
@@ -356,6 +371,7 @@ def test_a_body_that_is_not_a_json_object_is_refused(kept):
         assert r.status == 400
 
 
+@pytest.mark.needs_localhost
 def test_one_kept_alive_connection_carries_the_whole_ceremony(kept):
     """A browser's fetch reuses its connection: a body the door left unread
     would be parsed as the next request (found in Chrome: a 501)."""
@@ -379,6 +395,7 @@ def test_one_kept_alive_connection_carries_the_whole_ceremony(kept):
     c.close()
 
 
+@pytest.mark.needs_localhost
 def test_a_refused_passkeys_file_never_takes_the_code_with_it(kept):
     path = kept["store"].directory / auth.PASSKEYS_FILE
     path.write_text("[not json")
@@ -389,6 +406,7 @@ def test_a_refused_passkeys_file_never_takes_the_code_with_it(kept):
     assert code_login(kept)
 
 
+@pytest.mark.needs_localhost
 def test_get_on_a_ceremony_is_405(kept):
     r, _, _ = req(kept, "GET", "/login/passkey/begin")
     assert r.status == 405 and r.getheader("Allow") == "POST"
@@ -396,6 +414,7 @@ def test_get_on_a_ceremony_is_405(kept):
 
 # --- without the extra --------------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_without_the_extra_the_door_is_the_pairing_code_alone(kept, monkeypatch):
     monkeypatch.setattr(server, "passkey_module", lambda: None)
     r, page, _ = req(kept, "GET", "/login")
@@ -506,6 +525,7 @@ def test_the_passkeys_verb_lists_and_removes(monkeypatch, capsys):
 
 # --- the follow-up: the review minors on da13e82 ---------------------------------------
 
+@pytest.mark.needs_localhost
 def test_es256_takes_a_p256_key_only(door):
     token = code_login(door)
     r, _, offer = req(door, "POST", "/passkey/enrol/begin", cookie=token, body={})
@@ -516,6 +536,7 @@ def test_es256_takes_a_p256_key_only(door):
     assert door["store"].passkeys() == []
 
 
+@pytest.mark.needs_localhost
 def test_rs256_takes_no_key_under_2048_bits(door):
     token = code_login(door)
     r, _, offer = req(door, "POST", "/passkey/enrol/begin", cookie=token, body={})
@@ -525,6 +546,7 @@ def test_rs256_takes_no_key_under_2048_bits(door):
     assert r.status == 403 and "under 2048" in got["error"]
 
 
+@pytest.mark.needs_localhost
 def test_a_kept_key_that_no_longer_fits_its_algorithm_signs_in_nothing(kept):
     path = kept["store"].directory / auth.PASSKEYS_FILE
     data = json.loads(path.read_text())
@@ -538,6 +560,7 @@ def test_a_kept_key_that_no_longer_fits_its_algorithm_signs_in_nothing(kept):
     assert r.status == 403 and "does not match its algorithm" in got["error"]
 
 
+@pytest.mark.needs_localhost
 def test_a_label_is_kept_printable_and_printed_printable(door, monkeypatch, capsys):
     token = code_login(door)
     r, _, offer = req(door, "POST", "/passkey/enrol/begin", cookie=token, body={})
@@ -567,6 +590,7 @@ def test_a_login_flood_never_evicts_an_enrol_in_flight():
     assert ch.take(enrol_key, "enrol", "s1") is not None
 
 
+@pytest.mark.needs_localhost
 def test_a_chunked_body_is_not_read_and_the_connection_closes(kept):
     c = http.client.HTTPConnection("127.0.0.1", kept["port"], timeout=10)
     c.putrequest("POST", "/login/passkey/finish", skip_host=True)

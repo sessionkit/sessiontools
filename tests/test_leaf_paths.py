@@ -671,6 +671,9 @@ ALLOWED = {
     "hooks/session-dir.sh": "the one guarded bash copy of the rule, sourced by the hooks",
     "src/sessiontools/sound/engine.swift": "the compat default for a pre-0.3.2 plist; the "
                                           "plist passes --sessions (service.engine_sessions)",
+    "src/sessiontools/maintainer/files/agent/fence.json": "uv's own data folder, not a tools "
+                                                          "path; test_maintainer_fence holds it "
+                                                          "to no leaf path",
 }
 #: Docstrings that name an OLD path as old.
 AS_OLD = re.compile(r"\bold\b")

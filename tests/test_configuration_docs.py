@@ -443,7 +443,7 @@ def test_the_template_and_host_readers_ignore_the_session_layer(tree):
 def test_the_layers_table_says_which_readers_read_which_layers():
     text = _section(_read(SETTINGS_DOC), "Who reads which layers")
     assert _row(text, "`session`: `operator.*`, `list.max_age`, `pane_state.*`, "
-                      "`account.*`, `model.default`")[1] == "template and host only"
+                      "`account.*`, `model.default`, `tmux.realm-dir`")[1] == "template and host only"
     assert _row(text, "`session`: `context.near_pct`")[1] == "all five"
     assert _row(text, "`sounds`: every key")[1] == "all five"
     assert _row(text, "`claude-code`: `statusLine`")[1] == "template and host only"

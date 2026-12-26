@@ -64,7 +64,7 @@ from sessiontools.operator import (  # noqa: F401 - re-exported for callers
     OPERATOR_SETTINGS_TOOL,
     read_operator,
 )
-from sessiontools.start.environment import host_environ
+from sessiontools.start.environment import host_environ, without_session_identity
 from sessiontools.start.errors import EXIT_USAGE, LaunchError
 from sessiontools.start.vendor import VENDORS, merge_argv, vendor_front_matter_argv
 
@@ -181,6 +181,81 @@ def check_fable_gate(vendor: str, vendor_section: dict, cli_args: list[str],
             raise LaunchError(FABLE_REFUSAL_TEMPLATE % {
                 "model": value, "what": f"{name}={value}",
                 "ask_line": ask_line}, code=EXIT_USAGE)
+
+
+def check_vendor_gate(vendor: str, vendor_section: dict,
+                      declared_vars: Mapping[str, str], message: str) -> None:
+    """Refuse, before anything is minted, what a vendor row says it cannot
+    take: an undeclared required variable, a prompt path that is not an
+    absolute existing file, a first message the vendor would misread.
+    Exit 2, as the Fable gate refuses."""
+    table = VENDORS.get(vendor, {})
+    for name in table.get("required_env", []):
+        if name not in declared_vars:
+            raise LaunchError(
+                f"{vendor} needs {name}: declare it under `environment: "
+                "variables:` in the agent file, so the vendor does not write "
+                "into your own setup", code=EXIT_USAGE)
+    for key in table.get("prompt_path_keys", []):
+        if key not in vendor_section:
+            continue
+        value = vendor_section[key]
+        path = os.path.expanduser(value) if isinstance(value, str) else None
+        if path is None or not os.path.isabs(path):
+            raise LaunchError(
+                f"{vendor}: {key}: {value!r} is not an absolute path: write "
+                "it absolute", code=EXIT_USAGE)
+        if not os.path.exists(path):
+            raise LaunchError(f"{vendor}: {key}: {value!r} does not exist",
+                              code=EXIT_USAGE)
+    if message and message[0] in table.get("message_refused_first", ""):
+        first = message[0]
+        reads = "a file" if first == "@" else "a flag"
+        raise LaunchError(
+            f"{vendor}: the first message starts with {first!r}: {vendor} "
+            f"would read the text as {reads}; start it with another character",
+            code=EXIT_USAGE)
+
+
+#: How long a vendor's preflight may take before start gives up on it.
+PREFLIGHT_TIMEOUT = 30
+
+
+def run_preflight(vendor: str, vendor_args: list[str], declared_vars: Mapping[str, str],
+                  environ: Mapping[str, str] | None = None,
+                  run=subprocess.run) -> None:
+    """Run the row's `preflight`, the vendor's own check of its setup,
+    before the claim and the mint: a refusal there costs no session, key,
+    claim or box. The command is the row's, with the args the launch would
+    pass, under the environment the vendor would get: the launch's own
+    start for every child (`host_environ`, then `without_session_identity`,
+    as `launch_environ` builds it: no credential, no venv of the launcher's,
+    no session identity), then the row's env, then the agent file's
+    `variables:`. A preflight that saw the launcher's venv could find a
+    `codex` the seat will not. A row with no `preflight` runs nothing. Not
+    0: refused, exit 2, with the command's stderr."""
+    table = VENDORS.get(vendor, {})
+    preflight = table.get("preflight")
+    if not preflight:
+        return
+    environ = os.environ if environ is None else environ
+    command = [table["cmd"], *table.get("fixed_args", []), *preflight, *vendor_args]
+    env = {**without_session_identity(host_environ(environ)),
+           **(table.get("env") or {}), **declared_vars}
+    try:
+        result = run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                     timeout=PREFLIGHT_TIMEOUT, env=env, check=False)
+    except subprocess.TimeoutExpired as error:
+        raise LaunchError(f"{vendor} preflight did not finish in {PREFLIGHT_TIMEOUT} s",
+                          code=EXIT_USAGE) from error
+    except OSError as error:
+        raise LaunchError(f"{vendor} preflight could not run: {error}",
+                          code=EXIT_USAGE) from error
+    if result.returncode == 0:
+        return
+    text = (result.stderr or "").strip()
+    raise LaunchError(text or f"{vendor} preflight failed (exit {result.returncode})",
+                      code=EXIT_USAGE)
 
 
 # ---------- the committer identity -------------------------------------------

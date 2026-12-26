@@ -179,9 +179,22 @@ def test_an_mcp_mail_tool_is_a_mail_read(tmp_path):
 
 def test_agent_identity_decides_agent_or_human():
     assert B.boot(fx("agent_pointer.jsonl")).identity == "sessiontools+st-26.worker.cafe0026"
-    assert B.boot(fx("agent_mail.jsonl")).identity == "session-agent-worker:worker"
+    # The transcript says `session-agent-worker:worker` (the carrier plugin's
+    # scope); the identity reads plain, as the status line does (ST-333).
+    assert B.boot(fx("agent_mail.jsonl")).identity == "worker"
     human = B.boot(fx("human.jsonl"))
     assert (human.agent, human.identity) == (False, None)
+
+
+@pytest.mark.parametrize("record", [build.agent_name, build.agent_setting])
+@pytest.mark.parametrize(("written", "read"), [
+    ("session-agent-scout:scout", "scout"),     # the carrier's scope goes
+    ("scout", "scout"),                         # a plain name is as it was
+    ("other-plugin:scout", "other-plugin:scout"),   # another plugin's scope stays
+])
+def test_the_identity_strips_the_carrier_scope_only(tmp_path, record, written, read):
+    b = B.boot(write(tmp_path, [record(written)] + build.boot("hi")))
+    assert (b.agent, b.identity) == (True, read)
 
 
 def test_a_human_with_no_typed_input_is_not_settled(tmp_path):

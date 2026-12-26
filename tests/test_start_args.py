@@ -14,7 +14,7 @@ import sessiontools.start
 from sessiontools.start import args as a
 from sessiontools.start.agents import NO_AGENT
 from sessiontools.start.errors import EXIT_USAGE
-from sessiontools.start.vendor import VENDORS
+from sessiontools.start.vendor import VENDORS, render_vendor_args
 
 
 def test_parser_defaults():
@@ -82,13 +82,15 @@ def test_help_in_passthrough_is_exempt_and_reaches_the_vendor():
 
 
 def test_switch_without_a_tmux_launch_is_refused_at_parse_time(capsys):
-    for flag in ("--switch", "--no-switch"):
+    for flag in ("--switch", "--no-switch", "--wait"):
         with pytest.raises(SystemExit) as excinfo:
             a.parse_args([flag, "bob"])
         assert excinfo.value.code == EXIT_USAGE, flag
-        assert "--in-tmux" in capsys.readouterr().err
+        assert "--in-tmux, --tmux-target or --project" in capsys.readouterr().err
     assert a.parse_args(["--in-tmux", "--switch", "bob"]).switch is True
     assert a.parse_args(["--tmux-target", "m", "--no-switch", "bob"]).no_switch is True
+    assert a.parse_args(["--in-tmux", "--wait", "bob"]).wait is True
+    assert a.parse_args(["--tmux-target", "m", "bob"]).wait is False
 
 
 def test_abbreviations_are_not_silently_claimed():
@@ -206,9 +208,24 @@ def launcher_flags() -> set[str]:
     return a.launcher_option_strings() - {"-h", "--help"}
 
 
+#: A vendor flag the trap keeps off the command line, by name, each with its
+#: reason. `codex exec --trust` saves trust for the project, "including MCP
+#: commands outside the sandbox". The launcher owns --trust, so after the
+#: agent name it is refused and never reaches codex by a slip of position.
+#: An agent file's `codex: trust: true` still renders it: what a caller can
+#: reach is the agent file's to say. (The codex fixture is the driver's own
+#: help, then `codex exec --help` of codex-cli 0.174.0: the driver passes
+#: every arg it does not take itself on to `codex exec`.)
+KNOWN_SHADOWS = {"codex": {"--trust"}}
+
+
 def collisions(flags: set[str]) -> dict:
-    return {vendor: sorted(flags & vendor_help_flags(vendor))
-            for vendor in VENDORS if flags & vendor_help_flags(vendor)}
+    found = {}
+    for vendor in VENDORS:
+        hit = (flags & vendor_help_flags(vendor)) - KNOWN_SHADOWS.get(vendor, set())
+        if hit:
+            found[vendor] = sorted(hit)
+    return found
 
 
 def test_every_vendor_in_the_table_has_a_help_fixture():
@@ -222,3 +239,21 @@ def test_no_launcher_flag_shadows_any_vendor_flag():
 
 def test_the_guard_actually_catches_a_collision():
     assert collisions(launcher_flags() | {"--model"})
+
+
+def test_a_known_shadow_is_a_collision_today():
+    """An exception that names no real collision is stale: drop it."""
+    for vendor, flags in KNOWN_SHADOWS.items():
+        assert flags <= launcher_flags() & vendor_help_flags(vendor), vendor
+
+
+def test_a_known_shadow_is_refused_after_the_agent_name(capsys):
+    """The trap takes it, so it never reaches the vendor from the command
+    line; the agent file's own section still renders it."""
+    for vendor, flags in KNOWN_SHADOWS.items():
+        for flag in sorted(flags):
+            with pytest.raises(SystemExit) as refused:
+                a.parse_args(["scout", flag])
+            assert refused.value.code == 2
+            assert "vendor passthrough" in capsys.readouterr().err
+            assert render_vendor_args(vendor, {flag.lstrip("-"): True}) == [flag]

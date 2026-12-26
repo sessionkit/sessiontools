@@ -210,7 +210,9 @@ class Publisher:
         self.current: dict[Place, Reading] = {}
         self._clock = clock
         self._ps = ps or _commands_table
-        self._sockets = sockets or tmux.sockets
+        # An account writes only its own servers: another account's publisher
+        # sets the options there, and this one would unset them.
+        self._sockets = sockets or tmux.own_sockets
         self._panes = panes or tmux.panes
         self._read_option = read_option or tmux.pane_option
         self._write = write or tmux.set_options
@@ -546,7 +548,8 @@ def show(env: Mapping[str, str] | None = None,
     table = (ps or _commands_table)()
     index: dict[int, Place] = {}
     held: dict[Place, str] = {}
-    for sock in (sockets or tmux.sockets)():
+    # Its own servers only, as the publisher: an account writes only its own.
+    for sock in (sockets or tmux.own_sockets)():
         for pid, pane in (panes or tmux.panes)(sock).items():
             index.setdefault(pid, (sock, pane))
         for pane, word in ((read_option or tmux.pane_option)(sock, STATE_KEY) or {}).items():

@@ -381,6 +381,7 @@ def test_a_resume_folds_too(tmp_path, scratch):
     assert "effortLevel from passthrough" in door_source(p)
 
 
+@pytest.mark.needs_host
 def test_a_live_launch_writes_the_folded_file(tmp_path):
     """End to end against a stub claude: one --settings, the computed file,
     holding the host's effort and the crew's model and excludes."""
@@ -415,6 +416,7 @@ def session_dirs(tmp_path: Path) -> list[str]:
     (("--settings", "{a}", "--settings", "{b}"), "--settings 2 times"),
     (("--settings={a}", "--settings={b}"), "--settings 2 times"),
 ])
+@pytest.mark.needs_host
 def test_a_crew_settings_the_fold_refuses_leaves_no_session_dir(tmp_path, tail, said):
     """End to end: the launch exits 2 and mints nothing, so no session
     directory is left behind (the refusal used to come after the mint)."""
@@ -431,6 +433,7 @@ def test_a_crew_settings_the_fold_refuses_leaves_no_session_dir(tmp_path, tail, 
     assert not list(record.iterdir())                        # claude never ran
 
 
+@pytest.mark.needs_host
 def test_a_launch_that_folds_does_mint_its_session_dir(tmp_path):
     """The control for the test above: the same launch with a good file
     mints, so `session_dirs` sees a session directory when there is one."""
@@ -464,6 +467,7 @@ def test_the_rehearsal_refuses_before_the_mint(tmp_path, scratch, monkeypatch, t
     assert raised.value.code == 2 and said in str(raised.value)
 
 
+@pytest.mark.needs_host
 def test_with_no_claude_code_file_a_missing_crew_settings_still_launches(tmp_path):
     """No fold, no rehearsal: with no claude-code file anywhere and a
     renderer chosen (no `tui` default), the crew's `--settings` goes to
@@ -478,6 +482,7 @@ def test_with_no_claude_code_file_a_missing_crew_settings_still_launches(tmp_pat
     assert argv[argv.index("--settings") + 1] == "nope.json"
 
 
+@pytest.mark.needs_host
 def test_on_a_fresh_host_a_missing_crew_settings_is_refused_before_the_mint(tmp_path):
     """No claude-code file and no renderer chosen: the door carries the
     `tui` default, so the crew file is folded, and one that cannot be read

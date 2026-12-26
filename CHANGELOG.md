@@ -9,6 +9,44 @@ stamps this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+### Added
+
+- Start Codex and pi agents: `start: vendor: codex` or `vendor: pi` in the agent
+  file. Mail wakes them.
+- Wait until an agent is up, and hear why if it's stuck: `session start --wait`.
+- Answer "do you trust this folder?" for a new agent: `--trust`.
+- See whether each agent is up, finished, settled or parked: the HAND column in
+  `session list`.
+- See each agent's mail address in `session list`. Who started it is in
+  `session list --json`.
+- One session's tokens, times and price: `session card`.
+- Give an agent a role with its own name and mail: `session start --seat`.
+- Subscribe an agent to mailboxes from its start: `--subscribe BOX`.
+- Close idle role agents: `session reap --class idle`. Off until you set the
+  times.
+- Give each group of agents its own tmux server: `tmux.realm` and `tmux.socket`.
+- Turn Claude Code plugins on or off for each agent: `enabledPlugins`.
+
+### Changed
+
+- `--in-tmux` gives each agent a tmux session with its own name. It used to join
+  your current one.
+- `session list` shows an agent's plain name, without the plugin's name before
+  it.
+- Old launch folders are cleared away by themselves.
+
+### Fixed
+
+- A new agent asked twice whether you trust a folder. Now only Claude asks,
+  once.
+- On Linux, `session start` alone now starts an agent that hears its mail and
+  calls.
+- `session context` knows the 1M windows of Opus 5.6 and Sonnet 5.6.
+- The `attach:` line now pastes into zsh.
+- The sound engine builds with Xcode 26 again.
+
 ## [0.4.0] - 2026-11-15
 
 ### Added

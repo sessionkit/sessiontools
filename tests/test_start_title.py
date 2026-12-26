@@ -98,6 +98,7 @@ def test_clean_title_takes_out_every_control_character(raw, shown):
 
 # ---------- the line, run ---------------------------------------------------------------
 
+@pytest.mark.needs_host
 def test_at_a_terminal_it_writes_exactly_one_osc0():
     assert run_line(pl.render_title_line("scout"), tty=True) == osc0("scout")
 
@@ -106,17 +107,20 @@ def test_on_a_pipe_it_writes_nothing():
     assert run_line(pl.render_title_line("scout"), tty=False) == b""
 
 
+@pytest.mark.needs_host
 @pytest.mark.parametrize("value", ["1", "true", "0"])
 def test_the_opt_out_set_non_empty_writes_nothing(value):
     line = pl.render_title_line("scout")
     assert run_line(line, tty=True, env_extra={TITLE_OPT_OUT: value}) == b""
 
 
+@pytest.mark.needs_host
 def test_the_opt_out_set_empty_still_writes_the_title():
     line = pl.render_title_line("scout")
     assert run_line(line, tty=True, env_extra={TITLE_OPT_OUT: ""}) == osc0("scout")
 
 
+@pytest.mark.needs_host
 def test_a_hostile_name_cannot_break_out(tmp_path):
     marker = tmp_path / "ran"
     hostile = (f"x{ESC}]0;owned{BEL}{ESC}[2J'\"; touch {marker}; "
@@ -172,6 +176,7 @@ def test_a_resume_titles_too(tmp_path):
     assert lines[-2].endswith("printf '\\033]0;%s\\007' scout; fi")
 
 
+@pytest.mark.needs_host
 def test_the_planned_script_writes_the_title_at_a_terminal(tmp_path):
     """The line as the plan renders it, run: the seat's name reaches the tty."""
     plan = plan_for(tmp_path, "claude:\n  effort: high\n", flags=["--seat", "web+reviewer"],

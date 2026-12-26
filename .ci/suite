@@ -1,0 +1,6 @@
+#!/bin/sh
+# push CI runs the suite with this on each pushed branch; CI_JUNIT is where its results go
+PATH="/opt/homebrew/bin:$PATH"; export PATH  # tmux, notmuch, GNU tools
+# one hash seed, or the workers collect parametrized sets in different orders
+PYTHONHASHSEED=0; export PYTHONHASHSEED
+exec uv run --with pytest-xdist pytest -q -rs -n 8 --junitxml="$CI_JUNIT"

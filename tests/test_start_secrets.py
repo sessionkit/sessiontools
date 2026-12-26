@@ -296,6 +296,7 @@ true
 
 
 @pytest.mark.parametrize("tail", [["hello"], ["--resume", "abc"]])
+@pytest.mark.needs_host
 def test_the_vendor_gets_the_value_and_the_file_is_gone_before_it_runs(tmp_path, fake_pass,
                                                                          tail):
     record, tmpdir, bin_dir = tmp_path / "record", tmp_path / "tmpdir", tmp_path / "vbin"
@@ -401,7 +402,7 @@ def test_a_rename_the_os_refuses_is_best_effort_too(monkeypatch):
     was found unnamed. Its swallow was unpinned."""
     calls = []
 
-    def tmux(arguments, **kwargs):
+    def tmux(arguments, socket=None, **kwargs):
         calls.append(arguments[0])
         if arguments[0] == "display-message":
             return subprocess.CompletedProcess(arguments, 0, "bash\tbash\n", "")

@@ -63,7 +63,7 @@ def test_no_live_sessions_dir_or_key_init_reaches_a_test():
     walled = os.environ["SESSIONS_DIR"]          # SET by the wall (task 4.1)
     assert walled and not walled.startswith(os.path.expanduser("~/.session"))
     assert not os.path.exists(os.environ["SESSION_KEY_INIT"])
-    assert os.environ["TMUX_TMPDIR"].startswith("/tmp/st-tmux-")
+    assert os.path.basename(os.environ["TMUX_TMPDIR"]).startswith("st-tmux-")
     assert "TMUX" not in os.environ and "TMUX_PANE" not in os.environ
     assert clean_env()["SESSION_KEY_INIT"] == os.environ["SESSION_KEY_INIT"]
 
@@ -96,6 +96,7 @@ def test_a_launch_test_never_inherits_the_runners_git_signing_block(monkeypatch)
     assert clean_env(GIT_CONFIG_COUNT="0")["GIT_CONFIG_COUNT"] == "0"
 
 
+@pytest.mark.needs_host
 def test_a_keyed_subprocess_without_its_stub_refuses_at_the_dead_path(tmp_path):
     """A dry run, so even a broken wall mints nothing: it would only find
     the real primitive, and say so."""
@@ -112,6 +113,7 @@ def test_a_keyed_plan_without_its_stub_refuses_at_the_dead_path(tmp_path):
 
 
 @NO_TMUX
+@pytest.mark.needs_host
 def test_the_teardown_kills_every_private_server_where_tmux_puts_them():
     mine = os.environ["TMUX_TMPDIR"]
     ours = [start_server(mine), start_server(mine, "second")]
@@ -120,9 +122,10 @@ def test_the_teardown_kills_every_private_server_where_tmux_puts_them():
 
 
 @NO_TMUX
+@pytest.mark.needs_host
 def test_the_teardown_kill_never_follows_a_tmux_a_test_set(monkeypatch):
     mine = os.environ["TMUX_TMPDIR"]
-    other = tempfile.mkdtemp(prefix="st-tmux-", dir="/tmp")    # a second PRIVATE wall
+    other = tempfile.mkdtemp(prefix="st-tmux-", dir=os.path.dirname(os.environ["TMUX_TMPDIR"]))    # a second PRIVATE wall
     try:
         ours, theirs = start_server(mine), start_server(other)
         monkeypatch.setenv("TMUX", f"{theirs},1,0")    # what a careless test leaves
@@ -134,10 +137,11 @@ def test_the_teardown_kill_never_follows_a_tmux_a_test_set(monkeypatch):
 
 
 @NO_TMUX
+@pytest.mark.needs_host
 def test_the_teardown_kill_never_follows_a_hard_link_out():
     """A hard link resolves in place, so realpath alone passes it."""
     mine = os.environ["TMUX_TMPDIR"]
-    other = tempfile.mkdtemp(prefix="st-tmux-", dir="/tmp")    # the decoy's own wall
+    other = tempfile.mkdtemp(prefix="st-tmux-", dir=os.path.dirname(os.environ["TMUX_TMPDIR"]))    # the decoy's own wall
     try:
         theirs = start_server(other)
         try:
@@ -151,12 +155,13 @@ def test_the_teardown_kill_never_follows_a_hard_link_out():
 
 
 @NO_TMUX
+@pytest.mark.needs_host
 def test_the_teardown_kill_never_follows_a_symlink_to_a_hard_link_out():
     """Both links in the wall: the symlink resolves in place to the hard
     link, and the hard link's own count was all an lstat saw (review of
     71d755f, low 1)."""
     mine = os.environ["TMUX_TMPDIR"]
-    other = tempfile.mkdtemp(prefix="st-tmux-", dir="/tmp")
+    other = tempfile.mkdtemp(prefix="st-tmux-", dir=os.path.dirname(os.environ["TMUX_TMPDIR"]))
     try:
         theirs = start_server(other)
         hard = os.path.join(mine, "linked")
@@ -172,11 +177,12 @@ def test_the_teardown_kill_never_follows_a_symlink_to_a_hard_link_out():
 
 
 @NO_TMUX
+@pytest.mark.needs_host
 def test_the_teardown_kills_our_server_even_when_it_is_hard_linked_from_outside():
     """A link made OUTSIDE the wall to our socket must not make the teardown
     leak our own server (review of 71d755f, low 2)."""
     mine = os.environ["TMUX_TMPDIR"]
-    outside = tempfile.mkdtemp(prefix="st-outside-", dir="/tmp")
+    outside = tempfile.mkdtemp(prefix="st-outside-", dir=os.path.dirname(os.environ["TMUX_TMPDIR"]))
     ours = start_server(mine)
     try:
         try:
@@ -192,6 +198,7 @@ def test_the_teardown_kills_our_server_even_when_it_is_hard_linked_from_outside(
 
 
 @NO_TMUX
+@pytest.mark.needs_host
 def test_a_socket_that_cannot_be_asked_stops_nothing(monkeypatch):
     """Whatever the OS says about one file, the walk goes on: a plain file,
     a dangling symlink, and a query that raises are nobody's, and the server

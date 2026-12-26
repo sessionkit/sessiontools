@@ -242,8 +242,8 @@ def test_a_git_guard_past_its_budget_writes_nothing_and_the_launch_goes_on(
     (tmp_path / "s").mkdir()
     assert record.main(["--dir", str(tmp_path / "s"), "--", "claude"],
                        environ=no_repo_env(tmp_path)) == 0
-    assert [(argv[0], argv[3], timeout) for argv, timeout in calls] == [
-        ("git", "check-ignore", record.GIT_TIMEOUT_S)]
+    assert [(argv[0], "check-ignore" in argv, "core.fsmonitor=false" in argv, timeout)
+            for argv, timeout in calls] == [("git", True, True, record.GIT_TIMEOUT_S)]
     assert "not written (TimeoutExpired" in capsys.readouterr().err
     written = sorted(os.listdir(tmp_path / "s" / RECORD_DIR))
     assert not set(written) & set(record.RECORD_FILES), written
@@ -339,6 +339,7 @@ def test_the_dry_run_report_names_the_record(tmp_path):
 
 # ---------- end to end: a real launch writes it (criterion 1, 2) -------------------
 
+@pytest.mark.needs_host
 def test_a_direct_launch_writes_the_record_with_the_planted_token_masked(tmp_path):
     result, rec, _work = launch_e2e(tmp_path, "scout", "hello",
                                    front_matter="claude:\n  effort: high\n" + LONG_CONTEXT,
@@ -369,6 +370,7 @@ def test_a_direct_launch_writes_the_record_with_the_planted_token_masked(tmp_pat
     assert "plugin\t" in startup
 
 
+@pytest.mark.needs_host
 def test_a_keyed_tmux_launch_writes_the_record_in_the_pane(tmp_path):
     stub, _key_record = write_key_init_stub(tmp_path)
     result, rec, _work = tmux_launch_e2e(tmp_path, "--tmux-target", "eng", "--keyed", "scout",

@@ -34,7 +34,8 @@ from test_reap import git, task_dir
 
 from sessiontools import listing, pane_state, procs, reap, turn
 
-pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
+pytestmark = [pytest.mark.needs_host,
+              pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")]
 
 FAKE_CLAUDE = textwrap.dedent("""\
     import json, os, signal, subprocess, sys, time

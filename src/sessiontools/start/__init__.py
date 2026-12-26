@@ -5,8 +5,11 @@
     session start --dry-run <agent>        show what would run; launch nothing
     session start --idle <agent>           boot self-directed, run no generators
     session start --converse <agent>       tell the agent this session can speak
-    session start --in-tmux <agent>        in a new tmux window, not in place
-                                           (outside tmux: in session `agents`)
+    session start --in-tmux <agent>        in a new tmux window, not in place:
+                                           with no target, `--project` or
+                                           agent-file session, in the seat's
+                                           own session (its claim's name),
+                                           created if missing, inside tmux or out
     session start <agent> review the auth  trailing words = the first message
 
 The agent's own front matter IS the launch configuration: native keys reach
@@ -41,9 +44,17 @@ A free agent is CLAIMED under its lock before the exec (`door_start`), so
 two near-simultaneous launches give one holder. A lock or a claim that
 cannot be had warns once and launches with no claim.
 
+A SEAT FOR A ROLE (`seat_role`). A hand launch that names a seat (`--seat
+S`) is claimed under the SEAT, not the agent: `holders/S.json`. Two starts
+for one seat give one holder, and two seats of one agent type (a
+maintainer a store) hold nothing of each other's. The same launch is told
+who it is (SESSION_SEAT; for a plus seat, EMAIL and a git config of its
+own), and `--subscribe BOX` adds boxes to the list its birth copies. With
+claude's `-n` all of it is as before: a spawner names and equips its own.
+
 THE DEFAULT SEAT (`default_seat`). A bare `session start` - no
 agent named - takes the host's one default seat, named for the vendor, when
-no live session holds it: the gates first (macOS, then the box), then a
+no live session holds it: the gate first (the box), then a
 claim under the seat's lock, written before the exec. Held, or a gate
 failed, or the check could not run: it starts plain, as before, with one
 line saying why and that it will not hear Delta. It never refuses for the
@@ -74,7 +85,9 @@ vendor, exit 1. A dry run says the same and writes nothing.
 Exit codes: 0 ok, 1 launch failed (a required generator that failed
 among them), 2 usage or a refusal, 3 the agent is already held (the
 front door, or the default seat's check for a named launch of its
-word), 130 Ctrl-C at the home-folder question.
+word), 130 Ctrl-C at the home-folder question (or in a `--wait`). With
+`--wait`, a placement waits for its window's session (`upwatch`): 0 up, 4
+a dialog before the session, 5 a slow start, 6 the pane closed or died.
 """
 
 from __future__ import annotations
@@ -87,9 +100,16 @@ from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
 from sessiontools import procs
-from sessiontools.start import default_seat, holders
-from sessiontools.start.agents import NO_AGENT, list_agent_rows, list_agents
+from sessiontools.start import agentfile, default_seat, holders, seat_role, upwatch
+from sessiontools.start.agentfile import switch_enabled
+from sessiontools.start.agents import (
+    NO_AGENT,
+    list_agent_rows,
+    list_agents,
+    resolve_agent,
+)
 from sessiontools.start.args import parse_args
+from sessiontools.start.environment import host_environ
 from sessiontools.start.errors import (
     EXIT_HELD,
     EXIT_INTERRUPTED,
@@ -106,23 +126,30 @@ from sessiontools.start.identity import SessionIdentity
 from sessiontools.start.pane import (
     ENTERED_DIR_ENV,
     ENTERED_ENV,
+    discard_message_file,
+    inherit_file_path,
     message_file_path,
     message_text,
     message_words,
     new_token,
     pane_argv,
     pane_line,
+    sweep_launches,
     take_handoff,
+    write_inherit_file,
     write_message_file,
 )
+from sessiontools.start.parent import PARENT_ENV, parent_of, take_parent
 from sessiontools.start.placement import (
-    check_placeable,
-    default_session,
+    TmuxPlacement,
+    choose_session,
     environment_warnings,
     parse_tmux_target,
     place_pane,
     receipt,
     should_switch,
+    unique_window_name,
+    window_names,
 )
 from sessiontools.start.plan import (
     KEYED_NEEDS_AN_AGENT,
@@ -133,6 +160,7 @@ from sessiontools.start.plan import (
     prepare,
     resolve,
 )
+from sessiontools.start.realm import account_realm, dry_run_line, ready_server
 from sessiontools.start.record import entered_dir
 from sessiontools.start.run import (
     check_terminal,
@@ -143,6 +171,22 @@ from sessiontools.start.run import (
     render_refusal,
     report_generator_failures,
 )
+from sessiontools.start.secrets import read_inherited
+
+
+def _vendor_of(args: argparse.Namespace,
+               environ: Mapping[str, str] | None = None) -> str | None:
+    """The vendor of the agent `args.agent` names, read from its agent file;
+    None when there is no such agent to read (bare start, the seat word,
+    NO_AGENT, a missing or broken file). Prints, claims and writes nothing.
+    ENVIRON names the agents folder as `resolve`'s does (the process's when
+    None): given the same one, both read the same file."""
+    if args.agent is None or args.agent in (NO_AGENT, default_seat.word()):
+        return None
+    try:
+        return agentfile.load(resolve_agent(args.agent, environ=environ)).start.vendor
+    except Exception:  # noqa: BLE001 - any failure to read means refused as today
+        return None
 
 
 def main(argv: list[str]) -> int:
@@ -162,37 +206,37 @@ def main(argv: list[str]) -> int:
         return EXIT_OK
     # THE HAND-OFF: popped at entry by EVERY launch, so no vendor
     # inherits it; used only when it derives this pane's own argv.
-    handed = take_handoff(os.environ, argv, args.first_message_file)
+    handed = take_handoff(os.environ, argv, args.first_message_file, args.inherit_file)
+    handed_parent = take_parent(os.environ)
     if handed is not None:
         args.entered_argv, args.entered_dir = handed
     # A pane the outer launcher already asked: no second question there.
     offer = _no_offer if handed is not None else _offer
     launch = minted = None
     try:
-        in_tmux = bool(args.in_tmux or args.tmux_target)
+        in_tmux = bool(args.in_tmux or args.tmux_target or args.project)
         session, window = parse_tmux_target(args.tmux_target)
         switch = False
         if in_tmux:
-            # The usage refusal BEFORE anything is minted or written. With
-            # no target typed, a caller outside tmux places into the default
-            # session (created detached if it is missing), so the guard
-            # after it holds for the library's sake and never fires here.
+            # The usage refusal BEFORE anything is minted or written.
             switch = should_switch(args.switch, args.no_switch)
-            session = default_session(session)
-            check_placeable(session)
         else:
             # In place, the vendor runs on this process's stdio; with no
             # terminal there it cannot be interactive. Refused before the
             # seat's gates, claim and mint. A tmux pane has its own.
-            check_terminal(args.rest, args.dry_run)
+            check_terminal(args.rest, args.dry_run, vendor=_vendor_of(args))
         if in_tmux and not args.dry_run:
             return place(args, argv, session, window, switch)
-        pane = None
+        pane = realm_line = parent_line = trust = None
         if in_tmux:
             # The dry run of a placement: the pane's line, then the in-place
-            # plan of that line (its words reach the vendor by a file).
+            # plan of that line (its words reach the vendor by a file). The
+            # server's checks run as a live placement's do: a refusal
+            # refuses the dry run (exit 2); nothing is tagged.
             pane, args = _dry_pane(args, argv)
-        seat = door = None
+            realm_line = _realm_line()
+            parent_line = _parent_line(args.parent)
+        seat = door = claim = None
         try:
             if args.agent is None or args.agent == default_seat.word():
                 # The seat word, bare or named: the seat's own check (the
@@ -212,6 +256,7 @@ def main(argv: list[str]) -> int:
                 # SeatStart rides as `seat`. (A live placement never gets
                 # here: `place` takes no claim.)
                 door, seat = door_start(args, launch, in_tmux, offer=offer)
+                claim = claim_line(args, launch)
                 if args.agent == NO_AGENT:
                     _resumed(launch, in_tmux)
                 if seat is not None:
@@ -228,8 +273,14 @@ def main(argv: list[str]) -> int:
             return EXIT_INTERRUPTED
         # The seat whose claim this launch wrote, if it wrote one: the
         # identity block names it, as `session list` does.
+        # A dry run takes no claim: its address is the one the live launch
+        # would have.
+        address_claim = (claim_key_for(args, launch)
+                         if args.dry_run and takes_claim(args, launch, launch.environ)
+                         else None)
         plan = assemble(launch, minted,
-                        claimed=seat.seat if seat is not None and seat.claim else None)
+                        claimed=seat.seat if seat is not None and seat.claim else None,
+                        parent_handed=handed_parent, address_claim=address_claim)
         # The directory is final here (a resume's recorded cwd included):
         # one line before any of the three endings, the dry run too, unless
         # the offer already printed it.
@@ -238,7 +289,20 @@ def main(argv: list[str]) -> int:
         if notice is not None:
             _warn(notice)
         if in_tmux:
-            window = window or default_window_name(plan.agent, plan.vendor)
+            # Dry run only (`place` took the live one). A live placement
+            # resolves the line as typed: for the seat word's launch that is
+            # not the launch planned above.
+            placed = (resolve(args) if args.agent in (None, default_seat.word())
+                      else launch)
+            if placed.agent_file.environment.inherit:
+                # The live placement writes an inherit file for these names.
+                pane, _args = _dry_pane(args, argv, inherit=True)
+            session = _session_for(args, placed, session)
+            trust = trust_line(args, placed, plan.work_dir)
+            if not window:
+                takes = takes_claim(args, placed, os.environ)
+                window = _window_for(takes, placed, entered_dir(os.environ), session,
+                                     os.environ, account_realm().socket)
         if args.dry_run:
             report_generator_failures(plan)
             if seat is not None and seat.line is not None:
@@ -246,7 +310,9 @@ def main(argv: list[str]) -> int:
             else:
                 holder = door.report_line(args.allow_second_holder) if door else None
             print(render_dry_run_report(plan, tmux=(session, window) if in_tmux else None,
-                                        switch=switch, holder=holder, pane=pane), end="")
+                                        switch=switch, holder=holder, pane=pane,
+                                        claim=claim, realm=realm_line,
+                                        parent=parent_line, trust=trust), end="")
             return EXIT_OK
         execute(plan)
     except ContextRefused as refused:
@@ -267,6 +333,70 @@ def _warn(line: str) -> None:
     print(f"{PROG}: {line}", file=sys.stderr)
 
 
+def _realm_line(environ: Mapping[str, str] | None = None) -> str:
+    """A placement dry run's `realm:` line (`realm.dry_run_line`)."""
+    realm = account_realm(environ)
+    return dry_run_line(realm, environ, socket=realm.socket)
+
+
+def _parent_line(typed: str | None) -> str:
+    """A placement dry run's `parent:` line (`parent_of`)."""
+    address, source = parent_of(typed, os.environ)
+    return f"parent:   {address}  ({source})" if address else "parent:   none"
+
+
+def claim_key_for(args: argparse.Namespace, launch: Launch) -> str:
+    """The name the pane's launch claims under: the seat word for a bare or
+    a seat-word start, else the seat the line names, else the agent
+    (`seat_role.claim_key`); "" for a plain session with no seat."""
+    word = default_seat.word()
+    if args.agent is None or args.agent == word:
+        return word
+    return seat_role.claim_key(launch.agent.name, getattr(args, "seat", None))
+
+
+def _holder_read(args: argparse.Namespace, launch: Launch, environ: Mapping[str, str]
+                 ) -> tuple[bool, holders.Door | None]:
+    """(will the pane's launch take the claim, what the read found): the
+    seat's check for a seat-word or bare start, else the front door. A read
+    only."""
+    key = claim_key_for(args, launch)
+    if not key or holders.names_the_seat(launch.cli_args):
+        return False, None
+    if args.agent is None or args.agent == default_seat.word():
+        holder = default_seat.check(key, environ, direct=False).holder
+        if holder is None:      # free, or unmeasured
+            return True, None
+        return False, default_seat.door_for(key, holder)
+    door = front_door(key, launch.cli_args, environ, direct=False)
+    return door is None or not door.held, door
+
+
+def takes_claim(args: argparse.Namespace, launch: Launch,
+                environ: Mapping[str, str]) -> bool:
+    """True when the pane's own launch will take the seat's claim: there is
+    a name to claim, no `-n`, and no live holder of it (or the door could
+    not measure). Writes nothing and refuses nothing."""
+    return _holder_read(args, launch, environ)[0]
+
+
+def _session_for(args: argparse.Namespace, launch: Launch, target: str) -> str:
+    """The tmux session a placement of LAUNCH goes in (`choose_session`)."""
+    return choose_session(target, args.project, launch.start.tmux_session,
+                          claim_key_for(args, launch),
+                          default_window_name(launch.agent, launch.start.vendor))
+
+
+def _window_for(takes: bool, launch: Launch, cwd: str, session: str,
+                environ: Mapping[str, str], socket: str) -> str:
+    """The window's name when none was typed: the agent's for the launch
+    that takes the claim, else its work directory's; free in SESSION."""
+    base = default_window_name(launch.agent, launch.start.vendor)
+    if not takes:
+        base = os.path.basename(cwd) or base
+    return unique_window_name(base, window_names(session, environ, socket=socket))
+
+
 def place(args: argparse.Namespace, argv: list[str], session: str, window: str,
           switch: bool, environ: Mapping[str, str] | None = None,
           warn: Callable[[str], None] = _warn) -> int:
@@ -275,36 +405,53 @@ def place(args: argparse.Namespace, argv: list[str], session: str, window: str,
     Here, only what needs no act, then the window:
 
     1. resolve (every agent-file refusal, exit 2, at the caller);
-    2. a READ of who holds the agent: the front door, or for the seat word
+    2. a READ of who holds the agent (or the seat `--seat` names: the
+       claim's own name): the front door, or for the seat word
        the seat's check; a hand launch that meets a holder is refused here
        (exit 3). NO CLAIM (ruled, 3): a claim naming this launcher would
        refuse its own pane, and the pane claims for itself. Two placements
        racing past this read are accepted: the second pane refuses, and
        its dead pane keeps the reason (`placement.REMAIN_ON_EXIT`);
     3. the home-folder offer (a yes opens the window in the work folder);
-    4. the first-message file, when words were typed (ruling 7);
+    4. the first-message file, when words were typed (ruling 7), and the
+       inherit file, when the agent file names `environment: inherit:`:
+       the values THIS environment holds, since the pane's is tmux's;
     5. the window (`place_pane`), and the receipt.
 
-    First, one warning line per resolution variable the caller set to a
+    SESSION and WINDOW are the target as typed. With no SESSION it is chosen
+    by `choose_session`; with no WINDOW it is named by `_window_for`.
+
+    After the resolve, one warning line per resolution variable the caller set to a
     value tmux's environment does not hold (`environment_warnings`; review
     F1): a placed pane resolves in tmux's environment. Never a refusal."""
     environ = os.environ if environ is None else environ
     if args.agent is None and args.keyed:
         raise LaunchError(KEYED_NEEDS_AN_AGENT, code=EXIT_USAGE)
-    for line in environment_warnings(session, environ):
-        warn(line)
     launch = resolve(args, environ=environ)
+    session = _session_for(args, launch, session)
+    # THE SERVER comes from the account (`realm`): another uid's, or one
+    # tagged for another realm, is refused here (exit 2), before any file
+    # is written; an untagged one is tagged here, before the holder checks,
+    # a down one is tagged as the window's session boots it.
+    realm = account_realm(environ)
+    socket = realm.socket
+    for line in environment_warnings(session, environ, socket=socket):
+        warn(line)
+    boot_tag = ready_server(realm, environ, socket=socket)
     allowed = bool(args.allow_second_holder)
-    seat_word = default_seat.word()
-    if args.agent is not None and args.agent == seat_word:
-        if not holders.names_the_seat(launch.cli_args) and not allowed:
-            found = default_seat.check(seat_word, environ, direct=False)
-            if found.holder is not None:
-                raise LaunchError(default_seat.door_for(seat_word, found.holder).refusal(),
-                                  code=EXIT_HELD)
-    elif launch.agent.name and not holders.names_the_seat(launch.cli_args):
-        enforce(front_door(launch.agent.name, launch.cli_args, environ, direct=False),
-                allowed, warn=warn)
+    takes, door = _holder_read(args, launch, environ)
+    if args.agent is not None and args.agent == default_seat.word():
+        if door is not None and not allowed:
+            raise LaunchError(door.refusal(), code=EXIT_HELD)
+    elif args.agent is not None:
+        enforce(door, allowed, warn=warn)
+    else:
+        # A bare start is never refused for the default seat's sake; only
+        # for a seat its line names.
+        named = getattr(args, "seat", None)
+        if named and not holders.names_the_seat(launch.cli_args):
+            enforce(front_door(named, launch.cli_args, environ, direct=False),
+                    allowed, warn=warn)
     try:
         offered, noticed = _offer(launch)
     except _Interrupted:
@@ -316,7 +463,8 @@ def place(args: argparse.Namespace, argv: list[str], session: str, window: str,
             warn(notice)
     typed_in = entered_dir(environ)
     cwd = offered.work_dir if offered.work_dir != launch.work_dir else typed_in
-    window = window or default_window_name(launch.agent, launch.start.vendor)
+    window = window or _window_for(takes, launch, cwd, session, environ, socket)
+    parent, _source = parent_of(args.parent, environ)
     token = new_token()
     words = message_words(argv)
     message_file = None
@@ -326,25 +474,108 @@ def place(args: argparse.Namespace, argv: list[str], session: str, window: str,
         except OSError as error:
             raise LaunchError(f"the first-message file could not be written "
                               f"({error.strerror or error})") from error
-    line = pane_line(pane_argv(argv, message_file))
-    placed = place_pane(line, cwd, session, window, token, switch,
-                        {ENTERED_ENV: pane_line(argv), ENTERED_DIR_ENV: typed_in},
-                        message_file=message_file, environ=environ)
-    print(receipt(launch.agent.name or launch.start.vendor, placed, environ))
-    return EXIT_OK
+    inherit_file = None
+    names = launch.agent_file.environment.inherit
+    if names:
+        held = {result.name: result.value for result in read_inherited(names, environ)
+                if result.ok}
+        try:
+            inherit_file = write_inherit_file(held, token, environ)
+        except OSError as error:
+            discard_message_file(message_file)
+            raise LaunchError(f"the inherit file could not be written "
+                              f"({error.strerror or error})") from error
+    line = pane_line(pane_argv(argv, message_file, inherit_file))
+    handoff = {ENTERED_ENV: pane_line(argv), ENTERED_DIR_ENV: typed_in}
+    trusting = trust_on(args, launch)
+    if trusting and launch.start.vendor != "claude":
+        raise LaunchError("--trust answers Claude Code's trust dialog; this session "
+                          f"runs {launch.start.vendor}, which has none -- drop "
+                          "--trust (and `start: trust:`).", code=EXIT_USAGE)
+    if args.wait or trusting:
+        # The pane's SessionStart hook signals this channel (`session-info up`).
+        handoff[upwatch.UP_ENV] = upwatch.channel(token)
+    marked = {}
+    if parent:
+        handoff[PARENT_ENV] = parent
+        marked["parent"] = parent
+    if inherit_file:
+        marked["inherit_file"] = inherit_file
+    placed = place_pane(line, cwd, session, window, token, switch, handoff,
+                        message_file=message_file, environ=environ,
+                        socket=socket, boot_tag=boot_tag, **marked)
+    who = launch.agent.name or launch.start.vendor
+    print(receipt(who, placed, environ, socket=socket), flush=True)
+    try:
+        sweep_launches(environ)
+    except Exception:  # noqa: BLE001, S110 - the seat is placed; nothing here undoes that
+        pass
+    if not (args.wait or trusting):
+        return EXIT_OK
+    return wait_for(who, placed, token, environ, warn, socket=socket,
+                    trust=trust_folder(offered.work_dir) if trusting else None)
+
+
+def wait_for(who: str, placed: TmuxPlacement, token: str, environ: Mapping[str, str],
+             warn: Callable[[str], None] = _warn, *,
+             socket: str | None = None, trust: str | None = None) -> int:
+    """`--wait`: wait in this process for PLACED's session (`upwatch`), and
+    say how it went on one line: stdout when it is up, else a warning. The
+    exit code is the outcome's. Nothing is sent to the pane, except with
+    TRUST (the folder's real path): Down, Enter at its trust dialog."""
+    if not placed.pane_id:
+        warn("--wait: tmux printed no pane id for the window, so there is "
+             "nothing to wait on")
+        return EXIT_LAUNCH_FAILED
+    try:
+        ended = upwatch.wait(upwatch.channel(token), placed.pane_id, host_environ(environ),
+                             socket=socket, trust=trust)
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        return EXIT_INTERRUPTED
+    said = upwatch.line(ended, who, placed.pane_id, placed.window,
+                        folder=trust or "")
+    if ended.kind == "up":
+        print(said)
+    else:
+        warn(said)
+    return upwatch.CODES[ended.kind]
+
+
+def trust_on(args: argparse.Namespace, launch: Launch) -> bool:
+    """Is `--trust` on: the flag, or the agent file's `start: trust:`."""
+    return switch_enabled(args.trust, launch.start.trust)
+
+
+def trust_folder(work_dir: str) -> str:
+    """The folder the trust dialog names: the real path of the session's
+    work folder. One rule for the live launch and the dry run."""
+    return os.path.realpath(work_dir)
+
+
+def trust_line(args: argparse.Namespace, launch: Launch, cwd: str) -> str | None:
+    """A placement dry run's `trust:` value: None when trust is off, else
+    the real path of CWD and what turned it on."""
+    if not trust_on(args, launch):
+        return None
+    why = "(--trust)" if args.trust else f"(start: trust: in {launch.agent.file})"
+    return f"{trust_folder(cwd)}  {why}"
 
 
 #: What a dry run shows for a placement's message file: no token is drawn.
 DRY_RUN_TOKEN = "<token>"
 
 
-def _dry_pane(args: argparse.Namespace, argv: list[str]) -> tuple[str, argparse.Namespace]:
+def _dry_pane(args: argparse.Namespace, argv: list[str],
+              inherit: bool = False) -> tuple[str, argparse.Namespace]:
     """A placement's dry run: the `pane:` line a live placement would run
-    (no `--dry-run`; its message file at the representative path), and the args to plan in place, as the pane will:
+    (no `--dry-run`; its message file, and with INHERIT its inherit file,
+    at the representative path), and the args to plan in place, as the pane will:
     with words typed, the vendor gets them by a file (`-over 0`)."""
     words = message_words(argv)
     shown = message_file_path(DRY_RUN_TOKEN) if words else None
-    live = [token for token in pane_argv(argv, shown) if token != "--dry-run"]
+    held = inherit_file_path(DRY_RUN_TOKEN) if inherit else None
+    live = [token for token in pane_argv(argv, shown, held) if token != "--dry-run"]
     line = f"(cd {shlex.quote(entered_dir(os.environ))}) {pane_line(live)}"
     if words:
         args = argparse.Namespace(**{**vars(args), "first_message_file_over": 0})
@@ -391,8 +622,8 @@ def bare_start(args: argparse.Namespace, in_tmux: bool,
     """A bare `session start`: the default seat, or plain with ONE line.
 
     The order: a bare `--keyed` is
-    refused first, exit 2, before any gate runs; then the gates (platform,
-    box), which write nothing; then, under the seat's lock, the check (the
+    refused first, exit 2, before the gate runs; then the gate (the box),
+    which writes nothing; then, under the seat's lock, the check (the
     claim, then the sidecars) and, on a free seat, the claim. The lock is
     let go there: the claim, naming this pid, is what holds the seat from
     then on. Then resolve as the seat, the home-folder offer (`offer`: a
@@ -467,16 +698,15 @@ def named_seat_start(args: argparse.Namespace, in_tmux: bool,
 
     THE ORDER, in this one place (N6):
 
-    1. resolve (pure: every refusal as today, before anything is written);
-    2. the gates (platform, box): they decide the LINE only;
+    1. resolve (it writes nothing: every refusal as today, before anything
+       is written; a vendor's preflight, a child, runs in it);
+    2. the gate (the box): it decides the LINE only;
     3. a FAILED gate first reads who holds the seat, read-only - no lock,
        no mkdir (N4) - so a held seat, or one that cannot be checked,
        writes nothing;
     4. otherwise, under the seat's lock, the check again and, on a FREE
        seat, the claim (N1, ruled (B): a failed gate takes it too, and its
-       line says it holds the seat but cannot hear yet; on Linux as well,
-       so no second holder appears once sessionmail can read Linux
-       start times);
+       line says it holds the seat but cannot hear yet);
     5. with the lock let go, the home-folder offer (`offer`), then the
        mint, then the claim again with the minted id. A launch refused in
        3 or 4 is asked nothing.
@@ -548,8 +778,13 @@ def door_start(args: argparse.Namespace, launch: Launch, in_tmux: bool,
     """THE FRONT DOOR for a named agent that is not the seat word: (the
     door, the claimed start or None).
 
-    The door does not apply to a plain session or a spawner's `-n` launch:
-    (None, None). A dry run reads the door (the claim and the sidecars,
+    THE NAME everything below is kept under is the agent's, or the seat's
+    when the launch names one (`--seat`; `seat_role.claim_key`): the door
+    reads that name's claim and sidecars, and the lock and the claim are
+    that name's files. A seat's claim also records the agent it runs.
+
+    The door does not apply to a plain session with no seat or a spawner's
+    `-n` launch: (None, None). A dry run reads the door (the claim and the sidecars,
     under the narrow own-pane rule) and takes no lock, writes nothing. A
     live launch takes the AGENT's lock (`holders.locked`) and, under it,
     runs the door: a measured live holder refuses (exit 3), or with
@@ -560,7 +795,8 @@ def door_start(args: argparse.Namespace, launch: Launch, in_tmux: bool,
     that cannot be had, a claim that cannot be written, or a name that
     cannot carry one warns once and launches with no claim, and a door
     that could not measure warns once (`enforce`) and takes none."""
-    agent = launch.agent.name
+    seat_named = getattr(args, "seat", None)
+    agent = seat_role.claim_key(launch.agent.name, seat_named)
     environ = launch.environ
     direct = not in_tmux
     allowed = bool(args.allow_second_holder)
@@ -592,6 +828,11 @@ def door_start(args: argparse.Namespace, launch: Launch, in_tmux: bool,
             try:
                 fields = default_seat.claim_fields(resumed, os.getpid(), table(), environ,
                                                    via=default_seat.VIA_DOOR)
+                if seat_named:
+                    # A seat's claim says which agent holds it; the file's
+                    # name is the seat.
+                    fields = {**fields, "agent": launch.agent.name or None,
+                              "seat": seat_named}
             except Exception as error:   # noqa: BLE001 - fail open on ANY failure, loudly
                 claimed = (_unwritten(error) if isinstance(error, OSError)
                            else f"the process table could not be read ({error})")
@@ -601,6 +842,21 @@ def door_start(args: argparse.Namespace, launch: Launch, in_tmux: bool,
         warn(_no_claim_line(agent, claimed))
         return door, None
     return door, _finish(agent, launch, claimed, resumed, environ, warn, offer)
+
+
+def claim_line(args: argparse.Namespace, launch: Launch) -> str | None:
+    """The dry run's `claim:` line for a hand launch that names a seat: the
+    seat and the file a live launch would write. None for any other launch
+    (no `--seat`, or a spawner's `-n`): its report is as it was."""
+    seat_named = getattr(args, "seat", None)
+    if not seat_named or holders.names_the_seat(launch.cli_args):
+        return None
+    try:
+        _lock, path = holders.claim_paths(seat_named, launch.environ)
+    except ValueError as error:
+        return f"claim:    (none: {error})"
+    return (f"claim:    {seat_named}  ({path}: a live hand launch takes it before the "
+            "vendor starts; --seat names it)")
 
 
 def _no_claim_line(agent: str, why: str) -> str:

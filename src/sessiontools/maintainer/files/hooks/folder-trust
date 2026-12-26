@@ -1,0 +1,3 @@
+#!/bin/sh
+# atom's folder-trust hook: exit 0 when Claude Code trusts the store's folder.
+exec session maintainer folder-trust "$@"

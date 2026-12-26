@@ -259,6 +259,7 @@ def test_a_keyed_live_resume_mints_through_the_primitive_and_forks(tmp_path, cap
     assert f"keyed resume = FORK: {SID} continues as {STUB_SID}" in capsys.readouterr().err
 
 
+@pytest.mark.needs_host
 def test_a_live_resume_execs_claude_in_the_recorded_cwd(tmp_path):
     """End to end through the verb, a stub `claude` on PATH: the resume
     reaches claude verbatim, from the directory the session was born in."""

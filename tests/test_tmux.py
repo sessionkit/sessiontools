@@ -25,6 +25,29 @@ def test_run_names_the_server_only_when_asked(monkeypatch):
     assert calls[1][1]["env"] == {"A": "1"} and calls[1][1]["check"] is False
 
 
+def test_run_takes_a_socket_path_as_well_as_a_name(monkeypatch):
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: calls.append(cmd)
+                        or subprocess.CompletedProcess(cmd, 0, "", ""))
+    tmux.run(["list-panes"], "/x/y")
+    tmux.run(["list-panes"], "work")
+    assert calls == [[tmux.TMUX_BIN, "-S", "/x/y", "list-panes"],
+                     [tmux.TMUX_BIN, "-L", "work", "list-panes"]]
+
+
+def test_own_sockets_drops_only_another_uids_path(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    assert tmux.socket_uid(str(tmp_path)) == os.getuid()
+    assert tmux.socket_uid(str(tmp_path / "gone")) is None
+    mine, theirs, gone = "/realm/mine", "/realm/theirs", "/realm/gone"
+    listed = ["default", theirs, "work", mine, gone]
+    owners = {mine: os.getuid(), theirs: os.getuid() + 1, gone: None}
+    monkeypatch.setattr(tmux, "sockets", lambda env=None: list(listed))
+    monkeypatch.setattr(tmux, "socket_uid", owners.__getitem__)   # a name is never asked
+    assert tmux.own_sockets() == ["default", "work", mine]
+
+
 # --- sockets(): a socket FILE is not a server (ST-111, ST-82) ----------------
 
 def _socket_dir():
@@ -103,6 +126,7 @@ def test_answers_counts_an_unprovable_failure_as_live(monkeypatch):
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
+@pytest.mark.needs_host
 def test_dead_sockets_fork_no_tmux_beside_a_live_scratch_server(monkeypatch):
     """N dead files plus one real scratch server in the walled TMUX_TMPDIR:
     sockets() names only the server and forks nothing; the pane index forks

@@ -560,6 +560,7 @@ def live(engine, world):
         lv.close()
 
 
+@pytest.mark.needs_localhost
 def test_live_ping_answers_with_status(live):
     lv = live()
     s = lv.ping()
@@ -568,6 +569,7 @@ def test_live_ping_answers_with_status(live):
     assert s["malformed"] == 0 and s["stale"] == 0
 
 
+@pytest.mark.needs_localhost
 def test_live_a_real_datagram_arms_and_plays(live, world):
     record(world, delay=0)
     lv = live("--null-length", "0.3")
@@ -579,6 +581,7 @@ def test_live_a_real_datagram_arms_and_plays(live, world):
     assert lv.ping()["sids"] == 0
 
 
+@pytest.mark.needs_localhost
 def test_live_the_short_form_is_accepted(live, world):
     record(world, delay=0)
     lv = live()
@@ -587,6 +590,7 @@ def test_live_the_short_form_is_accepted(live, world):
     assert lv.ping()["malformed"] == 0
 
 
+@pytest.mark.needs_localhost
 def test_live_a_delay_is_honoured(live, world):
     record(world, delay=0.4)
     lv = live()
@@ -596,6 +600,7 @@ def test_live_a_delay_is_honoured(live, world):
     assert time.monotonic() - t0 >= 0.4
 
 
+@pytest.mark.needs_localhost
 def test_live_malformed_are_dropped_and_the_engine_survives(live, world):
     record(world, delay=0)
     lv = live()
@@ -608,6 +613,7 @@ def test_live_malformed_are_dropped_and_the_engine_survives(live, world):
     assert not [x for x in lv.log if x["ev"] == "malformed"]   # counted, never one line each
 
 
+@pytest.mark.needs_localhost
 def test_live_a_stale_arm_is_dropped_and_a_stale_stop_is_not(live, world):
     record(world, delay=0)
     lv = live("--null-length", "30")
@@ -620,6 +626,7 @@ def test_live_a_stale_arm_is_dropped_and_a_stale_stop_is_not(live, world):
     assert lv.wait_for("stopped")["by"] == "stop"
 
 
+@pytest.mark.needs_localhost
 def test_live_the_real_mouth_files_hold_the_sound(live, world):
     """The guard reads <mouth>/playing.json plus a live player.pid, as busy does."""
     record(world, delay=0)
@@ -635,6 +642,7 @@ def test_live_the_real_mouth_files_hold_the_sound(live, world):
     assert lv.wait_for("played", timeout=5)
 
 
+@pytest.mark.needs_localhost
 def test_live_a_dead_mouth_pid_does_not_hold_the_sound(live, world):
     """playing.json left behind by a SIGKILLed player: not speaking."""
     record(world, delay=0)
@@ -645,6 +653,7 @@ def test_live_a_dead_mouth_pid_does_not_hold_the_sound(live, world):
     assert lv.wait_for("played")
 
 
+@pytest.mark.needs_localhost
 def test_live_a_held_port_exits_nonzero_naming_bind(engine, world):
     holder = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     holder.bind(("127.0.0.1", 0))
@@ -660,6 +669,7 @@ def test_live_a_held_port_exits_nonzero_naming_bind(engine, world):
         holder.close()
 
 
+@pytest.mark.needs_localhost
 def test_live_sigterm_exits_0(engine, world):
     lv = Live(engine, world)
     try:
@@ -705,6 +715,7 @@ def cpu_seconds(pid: int) -> float:
     return int(m) * 60 + float(s)
 
 
+@pytest.mark.needs_localhost
 def test_live_a_held_delay_zero_arm_polls_and_does_not_spin(live, world):
     """Regression: with `delay: 0` under a speaking mouth the deadline is always
     "now"; the engine must poll at the 100 ms tick, not wake back-to-back."""
@@ -794,6 +805,7 @@ def sound(world):
     return wav(world["tmp"] / "busy.wav", 0.25, 2.0)
 
 
+@pytest.mark.needs_host
 def test_offline_silence_before_the_delay_then_the_sound(engine, world, sound):
     record(world, delay=0.5, file=sound)
     log, left, right = render(engine, world, [arm(0)], until=1.5)
@@ -803,6 +815,7 @@ def test_offline_silence_before_the_delay_then_the_sound(engine, world, sound):
         level(ch, RATE // 2, round(1.5 * RATE), 0.25)  # the sound from its exact frame
 
 
+@pytest.mark.needs_host
 def test_offline_a_stop_fades_over_20_ms_then_silence(engine, world, sound):
     record(world, delay=0, file=sound)
     log, left, _ = render(engine, world, [arm(0), stop(1.0)], until=1.5)
@@ -818,6 +831,7 @@ def test_offline_a_stop_fades_over_20_ms_then_silence(engine, world, sound):
     assert log[-1]["voices"] == 0 and log[-1]["fading"] == 0
 
 
+@pytest.mark.needs_host
 def test_offline_the_mouth_cuts_the_sound_with_a_fade_and_it_stays_cut(engine, world, sound):
     record(world, delay=0, file=sound)
     steps = [arm(0), {"t": 0.5, "mouth": True}, {"t": 0.75, "mouth": False}, arm(1.0)]
@@ -831,6 +845,7 @@ def test_offline_the_mouth_cuts_the_sound_with_a_fade_and_it_stays_cut(engine, w
     assert len(evs(log, "played")) == 1
 
 
+@pytest.mark.needs_host
 def test_offline_two_sids_are_mixed(engine, world):
     a = wav(world["tmp"] / "a.wav", 0.2, 1.0)                 # mono
     b = wav(world["tmp"] / "b.wav", (0.3, -0.1), 2.0)         # stereo: each side its own
@@ -848,6 +863,7 @@ def test_offline_two_sids_are_mixed(engine, world):
     assert fin["t"] == 1.0 and fin["frames"] == RATE  # played out, frame-exact
 
 
+@pytest.mark.needs_host
 def test_offline_a_sound_plays_out_then_latches(engine, world):
     short = wav(world["tmp"] / "short.wav", 0.25, 0.5)
     record(world, delay=0, file=short)
@@ -859,6 +875,7 @@ def test_offline_a_sound_plays_out_then_latches(engine, world):
     assert len(evs(log, "played")) == 1
 
 
+@pytest.mark.needs_host
 def test_offline_the_next_batch_reuses_the_cached_decode(engine, world, sound):
     record(world, delay=0, file=sound)
     log, left, _ = render(engine, world, [arm(0), stop(0.5), arm(1.0), {"t": 1.25, "ping": 1}],
@@ -869,6 +886,7 @@ def test_offline_the_next_batch_reuses_the_cached_decode(engine, world, sound):
     level(left, RATE, round(1.5 * RATE), 0.25)
 
 
+@pytest.mark.needs_host
 @pytest.mark.parametrize("vol, want", [("0.5", 0.125), ("0", 0.0)])
 def test_offline_volume_scales_the_output(engine, world, sound, vol, want):
     record(world, delay=0, file=sound)
@@ -879,6 +897,7 @@ def test_offline_volume_scales_the_output(engine, world, sound, vol, want):
     assert evs(log, "status")[0]["volume"] == float(vol)
 
 
+@pytest.mark.needs_host
 def test_offline_a_44k1_file_is_resampled_to_48k(engine, world):
     cd = wav(world["tmp"] / "cd.wav", 0.25, 1.0, rate=44100)
     record(world, delay=0, file=cd)
@@ -889,6 +908,7 @@ def test_offline_a_44k1_file_is_resampled_to_48k(engine, world):
     level(left, RATE + 1000, len(left), 0.0)
 
 
+@pytest.mark.needs_host
 def test_offline_an_undecodable_file_is_refused_and_silent(engine, world):
     record(world, delay=0)                            # world's busy.wav is not audio
     log, left, _ = render(engine, world, [arm(0), {"t": 0.5, "ping": 1}], until=1.0)
@@ -899,6 +919,7 @@ def test_offline_an_undecodable_file_is_refused_and_silent(engine, world):
     level(left, 0, len(left), 0.0)
 
 
+@pytest.mark.needs_host
 def test_offline_eviction_frees_the_decode(engine, world, sound):
     record(world, delay=0, file=sound)
     log, _, _ = render(engine, world, [arm(0), stop(0.5), {"t": 1.0, "ping": 1},
@@ -909,6 +930,7 @@ def test_offline_eviction_frees_the_decode(engine, world, sound):
     assert [x["t"] for x in evs(log, "evicted")] == [2.5]
 
 
+@pytest.mark.needs_host
 def test_offline_the_trace_names_each_voice_start_frame(engine, world, sound):
     record(world, SID, delay=0.25, file=sound)
     record(world, SID2, delay=0.5, file=sound)
@@ -920,6 +942,7 @@ def test_offline_the_trace_names_each_voice_start_frame(engine, world, sound):
                for x in voices)                       # offline: no host time to give
 
 
+@pytest.mark.needs_host
 def test_offline_status_says_what_the_output_is(engine, world):
     log, left, _ = render(engine, world, [{"t": 0.1, "ping": 1}], until=0.2)
     st = evs(log, "status")[0]
@@ -962,6 +985,7 @@ def test_a_symlink_into_a_tcc_folder_is_refused(engine, world):
         assert [x["reason"] for x in evs(log, "refused")] == ["tcc"], f
 
 
+@pytest.mark.needs_host
 def test_a_file_outside_the_tcc_folders_still_plays_offline(engine, world):
     """The check refuses only what it must: a sibling named like one plays."""
     home = Path(os.environ["HOME"])
@@ -976,6 +1000,7 @@ def test_a_file_outside_the_tcc_folders_still_plays_offline(engine, world):
 
 # --- do-003: the trace, live (--null-output: real UDP, no device) -------------------
 
+@pytest.mark.needs_localhost
 def test_live_the_trace_has_one_line_per_datagram_with_its_host_time(live, world):
     tr = world["tmp"] / "trace.jsonl"
     record(world, delay=0)
@@ -1218,6 +1243,7 @@ def test_a_sessions_root_in_a_protected_place_is_never_read(engine, world):
     assert evs(log, "played") == [] and evs(log, "status")[0]["sids"] == 0
 
 
+@pytest.mark.needs_localhost
 def test_live_a_mouth_that_turns_protected_after_arm_holds_silence(live, world):
     """The mouth is a symlink that moves into a protected place after the arm
     (the engine re-classifies every tick). It is refused once, at the tick,
@@ -1376,6 +1402,7 @@ def test_links_that_stay_in_allowed_places_still_arm(engine, world):
     assert sorted(x["sid"] for x in evs(log, "played")) == sorted([SID, SID2])
 
 
+@pytest.mark.needs_localhost
 def test_live_an_allowed_session_dir_is_classified_again_at_the_next_arm(live, world):
     """Only refusals are cached: a seat dir that was fine at one arm and is a
     link into Documents at the next is refused, not listed from a stale verdict."""
@@ -1403,6 +1430,7 @@ def test_live_an_allowed_session_dir_is_classified_again_at_the_next_arm(live, w
 # N2 and N4: a mouth that turns refused at a tick is counted like one refused at
 # arm, once while it stays refused, and again if it comes back and is refused anew.
 
+@pytest.mark.needs_localhost
 def test_live_a_tick_time_mouth_refusal_is_counted_once_per_episode(live, world):
     home = fake_home()
     docs_mouth = home / "Documents" / "mouth"
@@ -1471,6 +1499,7 @@ def relink(t, path: Path, to: Path) -> dict:
     return {"t": t, "relink": str(path), "to": str(to)}
 
 
+@pytest.mark.needs_host
 def test_offline_a_sound_link_moved_after_the_check_plays_what_was_checked(engine, world, sound):
     """busy.wav is reached through a link. Between the check and the decode the
     link moves into Documents, where a LOUDER sound waits: the render holds the
@@ -1507,6 +1536,7 @@ def test_a_sound_link_moved_to_a_missing_place_after_the_check_still_plays(engin
     assert not gone.parent.exists()
 
 
+@pytest.mark.needs_host
 def test_offline_a_name_that_leads_elsewhere_is_decoded_again(engine, world, sound):
     """The cache is the name's, with the checked path stored: once the name
     resolves to another allowed file, the next batch decodes that file."""
@@ -1525,6 +1555,7 @@ def test_offline_a_name_that_leads_elsewhere_is_decoded_again(engine, world, sou
     assert evs(log, "status")[0]["decoded"] == 1                   # replaced, not kept beside
 
 
+@pytest.mark.needs_host
 def test_offline_a_linked_sound_played_twice_is_decoded_once(engine, world, sound):
     name = world["tmp"] / "busy-link.wav"
     name.symlink_to(sound)
@@ -1537,6 +1568,7 @@ def test_offline_a_linked_sound_played_twice_is_decoded_once(engine, world, soun
     level(left, RATE, round(1.5 * RATE), 0.25)
 
 
+@pytest.mark.needs_host
 def test_offline_two_names_for_one_file_each_keep_their_own_name(engine, world, sound):
     """A link and the file it names: each seat's lines carry its own name, each
     name holds its own decode, and eviction frees both by name."""
@@ -1556,6 +1588,7 @@ def test_offline_two_names_for_one_file_each_keep_their_own_name(engine, world, 
     assert sorted(x["file"] for x in evs(log, "evicted")) == sorted([str(name), str(sound)])
 
 
+@pytest.mark.needs_host
 def test_offline_a_checked_sound_swapped_for_a_link_is_unreadable_not_followed(engine, world, sound):
     """No link on the way: the checked path is the file itself. Swapped for a
     link into Documents before the decode, it is refused as unreadable; the
@@ -1639,6 +1672,7 @@ def loud_in_documents(name: str = "loud.wav") -> Path:
     return wav(docs / name, 0.5, 2.0)
 
 
+@pytest.mark.needs_host
 @pytest.mark.parametrize("fmt", ["wav", "aiff", "caf", "m4a"])
 def test_offline_the_decode_reads_its_descriptor_in_each_format(engine, world, fmt):
     """AVAudioFile decodes /dev/fd/N on this macOS. The name has no extension
@@ -1667,6 +1701,7 @@ def test_offline_the_decode_reads_its_descriptor_in_each_format(engine, world, f
         level(left, 0, RATE // 2, 0.25)
 
 
+@pytest.mark.needs_host
 def test_offline_a_sound_swapped_after_the_open_plays_what_was_opened(engine, world, sound):
     """THE window do-009 left: the name is swapped for a link into Documents
     after the open and before the read. The decode reads its descriptor, so
@@ -1681,6 +1716,7 @@ def test_offline_a_sound_swapped_after_the_open_plays_what_was_opened(engine, wo
     level(left, 0, RATE // 2, 0.25)
 
 
+@pytest.mark.needs_host
 def test_offline_a_sound_swapped_just_before_the_open_is_unreadable(engine, world, sound):
     loud = loud_in_documents()
     record(world, delay=0, file=sound)
@@ -1691,6 +1727,7 @@ def test_offline_a_sound_swapped_just_before_the_open_is_unreadable(engine, worl
     level(left, 0, len(left), 0.0)
 
 
+@pytest.mark.needs_host
 @pytest.mark.parametrize("at", ["check", "open"])
 def test_offline_a_directory_swapped_for_a_link_is_never_crossed(engine, world, at):
     """The intermediate-directory swap: the sound's DIRECTORY becomes a link
@@ -1778,6 +1815,7 @@ def test_a_player_pid_that_is_not_a_file_never_blocks_and_is_not_live(engine, wo
     assert evs(log, "refused") == [] and [x["sid"] for x in evs(log, "played")] == [SID]
 
 
+@pytest.mark.needs_localhost
 def test_live_a_fifo_player_pid_keeps_the_engine_responsive(live, world):
     """The tick reads the mouth every few ms: with the FIFO there the engine
     still plays (not live) and still answers a ping, on every tick after."""

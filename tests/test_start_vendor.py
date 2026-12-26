@@ -37,20 +37,33 @@ def acme(monkeypatch):
 # ---------- the table stays data ----------------------------------------------
 
 def test_vendor_table_is_data_with_one_schema():
-    fields = {"cmd", "identity_door", "agent_plugin_dir_arg", "agent_add_dir_arg",
+    fields = {"cmd", "terminal", "identity_door", "agent_plugin_dir_arg", "agent_add_dir_arg",
               "agents_door",
               "system_prompt_door",
               "system_prompt_file_door", "session_id_flag", "prompt_separator",
-              "config_door", "settings_door", "env"}
-    optional = {"user_memory"}   # ST-302: a row without it carries none
+              "config_door", "settings_door", "env", "fixed_args",
+              "message_refused_first", "prompt_path_keys", "required_env",
+              "extensions", "seat_env"}
+    optional = {"user_memory", "preflight"}   # ST-302: a row without it carries none
     for vendor, table in v.VENDORS.items():
         assert fields <= set(table) <= fields | optional, vendor
         assert isinstance(table["cmd"], str) and table["cmd"]
         assert isinstance(table["env"], dict)
 
 
-def test_the_port_ships_the_claude_row_only():
-    assert list(v.VENDORS) == ["claude"]
+def test_the_port_ships_the_claude_pi_and_codex_rows():
+    assert list(v.VENDORS) == ["claude", "pi", "codex"]
+
+
+def test_the_codex_row_runs_the_driver_by_this_python():
+    import sys
+    row = v.VENDORS["codex"]
+    assert row["cmd"] == sys.executable
+    assert row["fixed_args"] == ["-m", "sessiontools.codex.driver"]
+    assert row["system_prompt_file_door"] == "--system-prompt-file"
+    assert row["session_id_flag"] == "--session-id"
+    assert row["required_env"] == ["CODEX_HOME"]
+    assert row["seat_env"] is True and row["extensions"] == []
 
 
 def test_claude_vendor_disables_prompt_suggestion_for_every_launch():
@@ -64,11 +77,20 @@ def test_the_agent_plugin_arg_is_not_a_door():
     assert "--plugin-dir" not in v.vendor_doors("claude")
 
 
-def test_the_agent_add_dir_arg_is_not_a_door():
+def test_the_agent_add_dir_arg_is_not_a_door(monkeypatch):
     """--add-dir is REPEATABLE too, and an agent file may declare its own
-    (`claude: add-dir:`): the guard must not refuse it."""
-    assert v.VENDORS["claude"]["agent_add_dir_arg"] == "--add-dir"
+    (`claude: add-dir:`): the guard must not refuse it, with the field set
+    or not."""
     assert "--add-dir" not in v.vendor_doors("claude")
+    monkeypatch.setitem(v.VENDORS["claude"], "agent_add_dir_arg", "--add-dir")
+    assert "--add-dir" not in v.vendor_doors("claude")
+
+
+def test_claude_hands_the_carrier_as_a_plugin_only():
+    """ST-333: Claude Code 2.1.326 prompts for trust on an --add-dir folder
+    it has not seen, and the carrier is new every launch; None is the
+    designed "plugin half only" path."""
+    assert v.VENDORS["claude"]["agent_add_dir_arg"] is None
 
 
 # ---------- the one rendering rule -------------------------------------------
@@ -383,3 +405,7 @@ def test_the_system_prompt_escapes_no_longer_promise_an_empty_injection():
     for field in ("system_prompt_door", "system_prompt_file_door"):
         assert "injects nothing" not in DOOR_ESCAPES[field]
     assert "CLAUDE.md yields" in DOOR_ESCAPES["system_prompt_file_door"]
+
+
+def test_the_codex_row_takes_a_first_message_after_a_separator():
+    assert v.VENDORS["codex"]["prompt_separator"] == "--"

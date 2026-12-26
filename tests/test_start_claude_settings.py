@@ -297,6 +297,7 @@ def test_a_resume_carries_the_door(tmp_path, scratch):
     assert p.resume and settings_door(p.argv) is not None
 
 
+@pytest.mark.needs_host
 def test_a_live_launch_writes_the_file_and_never_the_user_file(tmp_path):
     """End to end against a stub claude: the door's file is written 0600
     under the session's launch/, and ~/.claude/ is never made."""
@@ -403,3 +404,51 @@ def test_with_no_compaction_key_the_door_is_todays(tmp_path, scratch):
     item = next(f for f in p.files if isinstance(f, PlannedFile)
                 and f.path == settings_door(p.argv))
     assert json.loads(item.text) == {"model": "fake-host", **TUI}
+
+
+# --- enabledPlugins: Claude's plugin switches, plugin by plugin ---------------
+
+PLUGINS_OFF = {"cc-plugin-easel@builtin": False, "cc-plugin-tips@builtin": False}
+
+
+def test_enabled_plugins_render_plugin_by_plugin(tree):
+    """A host layer's switches reach the door under Claude's own key, false
+    included: a false is a value, the point of the switch."""
+    w(kit(tree) / "claude-code.json", {"model": "fake-m", "enabledPlugins": PLUGINS_OFF})
+    rendered = cs.render(settings.resolve(TOOL, None))
+    assert rendered.data == {"model": "fake-m", "enabledPlugins": PLUGINS_OFF}
+    assert rendered.notes == []
+    assert rendered.origins["enabledPlugins"] == ("host", str(kit(tree) / "claude-code.json"))
+
+
+def test_a_seat_turns_one_plugin_back_on_over_the_host(tmp_path, scratch):
+    """The cascade merges the map key by key: the host's other switch stands."""
+    w(kit(scratch) / "claude-code.json", {"enabledPlugins": PLUGINS_OFF})
+    w(scratch / ".session" / "seats" / "s1" / "settings" / "claude-code.json",
+      {"enabledPlugins": {"cc-plugin-tips@builtin": True}})
+    p = plan(tmp_path, scratch, flags=("--seat", "s1"), dry_run=False)
+    item = next(f for f in p.files if isinstance(f, PlannedFile)
+                and f.path == settings_door(p.argv))
+    assert json.loads(item.text)["enabledPlugins"] == {
+        "cc-plugin-easel@builtin": False, "cc-plugin-tips@builtin": True}
+
+
+@pytest.mark.parametrize("value", ["false", 0, ["x"], {"deeper": False}])
+def test_a_plugin_value_that_is_not_a_boolean_is_one_note(tree, value):
+    """That plugin alone is dropped, with one note naming the file; the other
+    plugin still renders. Nothing is refused."""
+    w(kit(tree) / "claude-code.json",
+      {"enabledPlugins": {"cc-plugin-easel@builtin": False, "cc-plugin-odd@builtin": value}})
+    rendered = cs.render(settings.resolve(TOOL, None))
+    assert rendered.data == {"enabledPlugins": {"cc-plugin-easel@builtin": False}}
+    (note,) = rendered.notes
+    assert "cc-plugin-odd@builtin" in note and "needs a plugin id and true or false" in note
+    assert str(kit(tree) / "claude-code.json") in note
+
+
+def test_enabled_plugins_as_a_bare_boolean_is_one_note(tree):
+    w(kit(tree) / "claude-code.json", {"model": "fake-m", "enabledPlugins": False})
+    rendered = cs.render(settings.resolve(TOOL, None))
+    assert rendered.data == {"model": "fake-m"}
+    (note,) = rendered.notes
+    assert note.startswith("claude-code: enabledPlugins (from ")

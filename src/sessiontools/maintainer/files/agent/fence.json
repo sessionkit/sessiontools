@@ -1,0 +1,65 @@
+{
+  "env": {
+    "UV_OFFLINE": "1",
+    "GIT_CONFIG_GLOBAL": "/dev/null"
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": true,
+    "excludedCommands": [
+      "atom *",
+      "message list *",
+      "message mark *",
+      "session park *"
+    ],
+    "filesystem": {
+      "allowWrite": [
+        "~/.cache/uv"
+      ],
+      "denyRead": [
+        "~/"
+      ],
+      "allowRead": [
+        "{folder}",
+        "~/.cache/uv",
+        "~/.local/share/uv",
+        "~/.local/bin"
+      ]
+    }
+  },
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Read(./**)",
+      "Edit(./**)",
+      "Bash(atom:*)",
+      "Bash(message list:*)",
+      "Bash(message mark:*)",
+      "Bash(session park:*)",
+      "Bash(git add:*)",
+      "Bash(git -c commit.gpgsign=false commit:*)",
+      "Bash(git diff:*)",
+      "Bash(git status:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)"
+    ],
+    "deny": [
+      "Read(~/.ssh/**)",
+      "Read(~/.gnupg/**)",
+      "Read(~/.password-store/**)",
+      "Read(~/.passage/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.kube/**)",
+      "Read(~/.npmrc)",
+      "Read(~/.config/**)",
+      "Read(~/.cora/**)",
+      "Read(~/.claude/**)",
+      "Read(~/.mail/**)",
+      "Read(~/.local/state/**)",
+      "Read(**/.env)",
+      "Read(**/.env.*)"
+    ]
+  }
+}

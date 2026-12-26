@@ -15,6 +15,8 @@ warning, [the settle alert][settle]'s.
 | variable | what it does |
 | --- | --- |
 | `SESSIONTOOLS_HOOK_CLOCK=on` | switches it on (also `1`, `true`, `yes`, any case). Anything else, unset included, is off. |
+| `SESSIONTOOLS_HOOK_WORKTAG=off` | silences ` \| no worktag`, added on the 5th, 25th, 45th batch of a turn when the pane's `@ask` is empty (also `0`, `false`, `no`). Unset is on, when the clock is on. |
+| `SESSIONTOOLS_HOOK_TAPE=off` | silences the second line, `[tape] mouth record rolling since HH:MM, take NAME`, said while `mouth record` rolls (also `0`, `false`, `no`). Unset is on, when the clock is on. |
 
 `SESSION_CLOCK_WARN_AT` is retired. It used to add a second
 line at a mark; set or not, nothing reads it now.

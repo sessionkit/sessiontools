@@ -41,7 +41,8 @@ TALK_ENTRY = {e.name: e for e in rooms.CATALOG}["talk"]
 def home(monkeypatch) -> Iterator[Path]:
     """A HOME short enough for the room sockets under it, with one host
     setting for Settings to show."""
-    with short_dir("st-home-") as h:
+    # the web store's run dir under HOME, and the longest room socket in it
+    with short_dir("st-home-", tail=".sessionkit/tools/web/run/talk.sock") as h:
         monkeypatch.setenv("HOME", str(h))
         host = settings.package_dir("tools") / "session.json"
         host.parent.mkdir(parents=True)
@@ -117,6 +118,7 @@ def _up(d: dict) -> None:
 
 # --- the wall ---------------------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_the_wall_nothing_but_the_login_without_a_cookie(door):
     _set_rooms(door["store"], _talk(door["program"]))
     _up(door)
@@ -130,6 +132,7 @@ def test_the_wall_nothing_but_the_login_without_a_cookie(door):
     assert r.status == 200 and 'name="code"' in body
 
 
+@pytest.mark.needs_localhost
 def test_a_wrong_host_is_refused_even_for_the_login(door):
     c = http.client.HTTPConnection("127.0.0.1", door["port"], timeout=10)
     c.request("GET", "/login", headers={"Host": f"localhost:{door['port']}"})
@@ -141,6 +144,7 @@ def test_a_wrong_host_is_refused_even_for_the_login(door):
 
 # --- pair and login ---------------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_pair_then_in_and_the_code_works_once(door):
     code = door["store"].pair().code
     form = f"code={code}".encode()
@@ -159,6 +163,7 @@ def test_pair_then_in_and_the_code_works_once(door):
     assert r.status == 403 and "no pairing code is pending" in body
 
 
+@pytest.mark.needs_localhost
 def test_logout_ends_this_browsers_session(door):
     token = _login(door)
     r, _ = _req(door, "POST", "/logout", cookie=token)
@@ -208,6 +213,7 @@ def _as(d: dict, method: str, path: str, host: str, origin: str | None, *,
     return r, data.decode("utf-8", "replace")
 
 
+@pytest.mark.needs_localhost
 def test_a_name_logs_in_over_https_and_its_cookie_is_secure(named):
     code = named["store"].pair().code
     r, _ = _as(named, "POST", "/login", NAME, f"https://{NAME}", body=f"code={code}".encode())
@@ -221,6 +227,7 @@ def test_a_name_logs_in_over_https_and_its_cookie_is_secure(named):
     assert r.status == 303 and r.getheader("Set-Cookie").endswith("; Secure")
 
 
+@pytest.mark.needs_localhost
 def test_the_address_still_logs_in_over_http_beside_a_name(named):
     code = named["store"].pair().code
     host = f"127.0.0.1:{named['port']}"
@@ -235,6 +242,7 @@ def test_the_address_still_logs_in_over_http_beside_a_name(named):
     ("127.0.0.1:{port}", f"https://{NAME}"),
     (f"other.{NAME}", f"https://other.{NAME}"),  # a name that was not given
 ])
+@pytest.mark.needs_localhost
 def test_each_host_keeps_its_own_scheme(named, host, origin):
     code = named["store"].pair().code
     host, origin = host.format(port=named["port"]), origin.format(port=named["port"])
@@ -309,6 +317,7 @@ def test_the_browser_model_follows_the_fetch_spec():
     assert request_origin("strict-origin-when-cross-origin", a, a, "POST") == a
 
 
+@pytest.mark.needs_localhost
 def test_a_browser_logs_in_from_the_login_page(door):
     b = Browser(door)
     _r, body = b.load("/login")
@@ -319,6 +328,7 @@ def test_a_browser_logs_in_from_the_login_page(door):
     assert b.cookie and door["store"].check(b.cookie)
 
 
+@pytest.mark.needs_localhost
 def test_a_browser_logs_out_from_the_menu(door):
     b = Browser(door)
     b.cookie = _login(door)
@@ -330,6 +340,7 @@ def test_a_browser_logs_out_from_the_menu(door):
     assert not door["store"].check(token)
 
 
+@pytest.mark.needs_localhost
 def test_each_page_the_front_door_writes_lets_its_form_carry_the_origin(door):
     token = _login(door)
     pages = [_req(door, "GET", "/login"), _req(door, "GET", "/", cookie=token),
@@ -343,6 +354,7 @@ def test_each_page_the_front_door_writes_lets_its_form_carry_the_origin(door):
         assert request_origin(policy, origin, origin, "POST") == origin, (r.status, policy)
 
 
+@pytest.mark.needs_localhost
 def test_a_null_origin_is_still_refused(door):
     """`Origin: null` is what an opaque origin sends (a sandboxed frame, a
     data: URL, a no-referrer page): it names no one, so it stays refused."""
@@ -374,6 +386,7 @@ def _tree_hash(root: Path) -> str:
     return h.hexdigest()
 
 
+@pytest.mark.needs_localhost
 def test_settings_shows_each_tool_with_values_and_origins(door):
     token = _login(door)
     r, body = _req(door, "GET", "/settings/", cookie=token)
@@ -384,6 +397,7 @@ def test_settings_shows_each_tool_with_values_and_origins(door):
     assert str(settings.package_dir("tools") / "session.json") in body
 
 
+@pytest.mark.needs_localhost
 def test_settings_has_no_write_path(door):
     token = _login(door)
     before = _tree_hash(settings.kit_root())
@@ -472,6 +486,7 @@ def _extra(home: Path, package: str = "extra") -> Path:
     return folder
 
 
+@pytest.mark.needs_localhost
 def test_s1_a_tool_with_an_installed_schema_is_drawn_from_it(door):
     tools = settings.package_dir("tools")
     (tools / "sounds.schema.json").write_text((REPO / "settings" / "sounds.schema.json").read_text())
@@ -493,11 +508,13 @@ def test_s1_a_tool_with_an_installed_schema_is_drawn_from_it(door):
     assert "<h3>busy</h3>" in part and "unset" in part  # busy.file and the rest, not set
 
 
+@pytest.mark.needs_localhost
 def test_s1_the_session_tool_keeps_its_flat_table_with_no_schema(door):
     part = _section_of(_settings_page(door), "session")
     assert "Drawn from" not in part and "model.default" in part and "&quot;opus&quot;" in part
 
 
+@pytest.mark.needs_localhost
 def test_s4_a_browser_logs_out_from_the_settings_page(door):
     b = Browser(door)
     b.cookie = _login(door)
@@ -510,6 +527,7 @@ def test_s4_a_browser_logs_out_from_the_settings_page(door):
     assert not door["store"].check(token)
 
 
+@pytest.mark.needs_localhost
 def test_s4_a_browser_post_to_settings_passes_the_gate_and_is_refused_by_the_page(door):
     b = Browser(door)
     b.cookie = _login(door)
@@ -523,6 +541,7 @@ def test_s4_a_browser_post_to_settings_passes_the_gate_and_is_refused_by_the_pag
     assert _tree_hash(settings.kit_root()) == before
 
 
+@pytest.mark.needs_localhost
 def test_s5_without_a_session_settings_names_no_tool(door):
     schema_path = _extra(door["home"]) / ".alpha.schema.json"
     schema_path.write_text(json.dumps({"type": "object"}))
@@ -532,6 +551,7 @@ def test_s5_without_a_session_settings_names_no_tool(door):
         assert tool not in body
 
 
+@pytest.mark.needs_localhost
 def test_s6_the_page_has_no_script_no_style_and_one_form_logout(door):
     # Drawn tools on the page too, not only flat tables: a mapped one with its
     # schema and a discovered one.
@@ -550,6 +570,7 @@ def test_s6_the_page_has_no_script_no_style_and_one_form_logout(door):
     assert m.forms == [{"method": "post", "action": "/logout"}]
 
 
+@pytest.mark.needs_localhost
 def test_d1_a_discovered_tool_is_drawn_after_the_mapped_ones_from_its_folder(door):
     folder = _extra(door["home"])
     (folder / ".alpha.schema.json").write_text(json.dumps({
@@ -576,6 +597,7 @@ def test_d1_a_discovered_tool_is_drawn_after_the_mapped_ones_from_its_folder(doo
     assert "<td>1</td>" in row["c"] and f"locked by <code>{template}</code>" in row["c"]
 
 
+@pytest.mark.needs_localhost
 def test_d4_a_mapped_tools_stray_schema_is_listed_once_and_not_drawn_twice(door):
     stray = settings.package_dir("tools") / ".ears.schema.json"
     stray.write_text(json.dumps({"type": "object", "title": "Stray"}))
@@ -586,6 +608,7 @@ def test_d4_a_mapped_tools_stray_schema_is_listed_once_and_not_drawn_twice(door)
 
 
 @pytest.mark.parametrize("bad", ["{not json", "[1, 2]"])
+@pytest.mark.needs_localhost
 def test_d6_a_bad_discovered_schema_falls_back_to_the_flat_table(door, bad):
     folder = _extra(door["home"])
     (folder / ".alpha.schema.json").write_text(bad)
@@ -597,6 +620,7 @@ def test_d6_a_bad_discovered_schema_falls_back_to_the_flat_table(door, bad):
     assert "<h2>Beta <code>beta</code></h2>" in body
 
 
+@pytest.mark.needs_localhost
 def test_d6_a_discovered_tool_whose_values_cannot_be_read_says_so(door):
     folder = _extra(door["home"])
     (folder / ".alpha.schema.json").write_text(json.dumps({"type": "object"}))
@@ -607,6 +631,7 @@ def test_d6_a_discovered_tool_whose_values_cannot_be_read_says_so(door):
     assert "<h2>Beta <code>beta</code></h2>" in body
 
 
+@pytest.mark.needs_localhost
 def test_d10_a_page_with_discovered_tools_writes_nothing(door):
     folder = _extra(door["home"])
     (folder / ".alpha.schema.json").write_text(json.dumps({"type": "object"}))
@@ -623,6 +648,7 @@ def test_d10_a_page_with_discovered_tools_writes_nothing(door):
 
 
 @pytest.mark.parametrize("bad", ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>'])
+@pytest.mark.needs_localhost
 def test_d11_hostile_text_in_a_discovered_tool_is_escaped(door, bad):
     folder = _extra(door["home"])
     (folder / ".alpha.schema.json").write_text(json.dumps({
@@ -638,6 +664,7 @@ def test_d11_hostile_text_in_a_discovered_tool_is_escaped(door, bad):
 
 # --- the menu and the rooms: present, down, absent ---------------------------------------
 
+@pytest.mark.needs_localhost
 def test_talk_present_then_absent_after_a_rescan(door):
     token = _login(door)
     _set_rooms(door["store"], _talk(door["program"]))
@@ -661,6 +688,7 @@ def test_talk_present_then_absent_after_a_rescan(door):
     assert wait_for(lambda: not alive(pid))  # its supervisor stopped it
 
 
+@pytest.mark.needs_localhost
 def test_talk_absent_from_the_start_shows_the_hint(door):
     token = _login(door)
     r, body = _req(door, "GET", "/", cookie=token)
@@ -669,6 +697,7 @@ def test_talk_absent_from_the_start_shows_the_hint(door):
     assert r.status == 404 and TALK_ENTRY.hint in body
 
 
+@pytest.mark.needs_localhost
 def test_a_crashed_room_shows_not_running_and_its_log(door):
     token = _login(door)
     _set_rooms(door["store"], _talk(door["program"], "crash"))
@@ -681,6 +710,7 @@ def test_a_crashed_room_shows_not_running_and_its_log(door):
     assert r.status == 503 and "not running" in body
 
 
+@pytest.mark.needs_localhost
 def test_an_unknown_path_is_404_behind_the_login(door):
     token = _login(door)
     r, _ = _req(door, "GET", "/nope/", cookie=token)

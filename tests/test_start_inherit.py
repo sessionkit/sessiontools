@@ -272,12 +272,14 @@ def launch_holding_a_token(tmp_path, front_matter):
     return result, record, root
 
 
+@pytest.mark.needs_host
 def test_without_inherit_the_vendor_holds_no_credential_of_its_launcher(tmp_path):
     _result, record, _root = launch_holding_a_token(tmp_path, "claude:\n  effort: high\n")
     assert (record / "token").read_text() == "UNSET"
     assert (record / "api-key").read_text() == "UNSET"
 
 
+@pytest.mark.needs_host
 def test_with_inherit_the_vendor_holds_that_one_name_and_nothing_else(tmp_path):
     result, record, root = launch_holding_a_token(tmp_path, INHERIT)
     assert (record / "token").read_text() == TOKEN

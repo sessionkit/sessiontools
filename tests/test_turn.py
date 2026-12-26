@@ -207,8 +207,9 @@ def test_session_list_says_the_word_in_the_table_and_the_json(world):
     table = listing.render_table(rows, now=NOW)
     header, _rule, line = table.splitlines()
     assert "STATE" in header.split()
+    assert header.split()[:5] == ["SHORT", "NAME", "SEAT", "EMAIL", "STATUS"]
     assert "idle with children" in line
-    assert line.split()[:4] == ["16550ac1", "foreman-98", "-", "busy"]   # seat-hearing's two, SEAT
+    assert line.split()[:5] == ["16550ac1", "foreman-98", "-", "-", "busy"]   # SEAT and EMAIL unset
 
     world.unmark()
     row = json.loads(listing.render_json(listing.rows(), now=NOW))[0]

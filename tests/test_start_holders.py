@@ -103,6 +103,7 @@ REFUSAL = (f"session start: scout is already held by session {SID[:8]} "
            "pass --allow-second-holder to start one anyway")
 
 
+@pytest.mark.needs_host
 def test_a_live_holder_refuses_a_hand_launch_before_anything_is_written(tmp_path, sidecars):
     write_sidecar(sidecars)
     result, record, sessions = run(tmp_path, sidecars, "scout", "hello")
@@ -112,6 +113,7 @@ def test_a_live_holder_refuses_a_hand_launch_before_anything_is_written(tmp_path
     assert not minted_anything(sessions)
 
 
+@pytest.mark.needs_host
 def test_the_refusal_names_the_newest_holder_and_counts_the_rest(tmp_path, sidecars):
     write_sidecar(sidecars, sid="aaaaaaaa-old", age_s=3 * 3600)
     write_sidecar(sidecars, sid="bbbbbbbb-new", age_s=90, tmux=None)
@@ -122,6 +124,7 @@ def test_the_refusal_names_the_newest_holder_and_counts_the_rest(tmp_path, sidec
     assert not vendor_ran(record)
 
 
+@pytest.mark.needs_host
 def test_a_resume_is_a_new_holder_too(tmp_path, sidecars):
     write_sidecar(sidecars)
     result, record, _ = run(tmp_path, sidecars, "scout", "--resume", "abc")
@@ -150,6 +153,7 @@ def next_window_id() -> int:
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
+@pytest.mark.needs_host
 def test_a_tmux_placement_is_refused_before_any_window_opens(tmp_path, sidecars):
     """On the conftest's PRIVATE server (TMUX_TMPDIR, TMUX unset) only."""
     assert "TMUX" not in os.environ and os.environ["TMUX_TMPDIR"]
@@ -166,6 +170,7 @@ def test_a_tmux_placement_is_refused_before_any_window_opens(tmp_path, sidecars)
 
 # ---------- the override ------------------------------------------------------
 
+@pytest.mark.needs_host
 def test_the_override_launches_and_says_whose_holder_it_joins(tmp_path, sidecars):
     write_sidecar(sidecars)
     result, record, sessions = run(tmp_path, sidecars, "--allow-second-holder", "scout")
@@ -176,6 +181,7 @@ def test_the_override_launches_and_says_whose_holder_it_joins(tmp_path, sidecars
          f"(pid {os.getpid()}, tmux %4), live 23m (--allow-second-holder)")]
 
 
+@pytest.mark.needs_host
 def test_the_override_is_silent_with_nobody_to_join(tmp_path, sidecars):
     result, record, _ = run(tmp_path, sidecars, "--allow-second-holder", "scout")
     assert result.returncode == 0 and vendor_ran(record)
@@ -193,6 +199,7 @@ def test_the_override_after_the_agent_name_is_the_position_trap(capsys):
 
 @pytest.mark.parametrize("named", [["-n", "scout+1234"], ["--name", "s"], ["--name=s"],
                                    ["-ns"]])
+@pytest.mark.needs_host
 def test_a_seat_its_spawner_named_is_not_checked(tmp_path, sidecars, named):
     write_sidecar(sidecars)
     result, record, _ = run(tmp_path, sidecars, "scout", *named)
@@ -201,6 +208,7 @@ def test_a_seat_its_spawner_named_is_not_checked(tmp_path, sidecars, named):
     assert named[0] in recorded_argv(record)
 
 
+@pytest.mark.needs_host
 def test_a_plain_session_is_never_checked(tmp_path, sidecars):
     write_sidecar(sidecars, agent=None)
     write_sidecar(sidecars, agent="scout", sid="cccccccc-x")
@@ -210,8 +218,10 @@ def test_a_plain_session_is_never_checked(tmp_path, sidecars):
 
 
 @pytest.mark.parametrize("dead", [
-    {"pid": 99_999_999},                                  # no such process
-    {"proc": "Sun Dec  8 12:34:56 2030"},                 # the pid, reused
+    pytest.param({"pid": 99_999_999},                     # no such process
+                 marks=pytest.mark.needs_host),
+    pytest.param({"proc": "Sun Dec  8 12:34:56 2030"},   # the pid, reused
+                 marks=pytest.mark.needs_host),
 ])
 def test_a_dead_or_reused_sidecar_holds_nothing(tmp_path, sidecars, dead):
     write_sidecar(sidecars, **dead)
@@ -220,12 +230,14 @@ def test_a_dead_or_reused_sidecar_holds_nothing(tmp_path, sidecars, dead):
     assert vendor_ran(record) and result.stderr == ""
 
 
+@pytest.mark.needs_host
 def test_another_agent_holds_nothing_of_this_one(tmp_path, sidecars):
     write_sidecar(sidecars, agent="bob")
     result, record, _ = run(tmp_path, sidecars, "scout")
     assert result.returncode == 0 and vendor_ran(record)
 
 
+@pytest.mark.needs_host
 def test_a_missing_sidecar_dir_is_no_holders(tmp_path):
     result, record, _ = run(tmp_path, tmp_path / "absent", "scout")
     assert result.returncode == 0 and vendor_ran(record)
@@ -234,6 +246,7 @@ def test_a_missing_sidecar_dir_is_no_holders(tmp_path):
 
 # ---------- the dry run answers the question, exit 0 --------------------------
 
+@pytest.mark.needs_host
 def test_a_dry_run_reports_the_refusal_and_exits_zero(tmp_path, sidecars):
     write_sidecar(sidecars)
     result, record, sessions = run(tmp_path, sidecars, "--dry-run", "scout")
@@ -242,9 +255,11 @@ def test_a_dry_run_reports_the_refusal_and_exits_zero(tmp_path, sidecars):
     lines = result.stdout.splitlines()
     held = [line for line in lines if line.startswith("holder:")]
     assert held == [f"holder:   a live launch would REFUSE (exit 3): {REFUSAL[15:]}"]
-    assert lines.index(held[0]) == 4       # after the banner, agent, vendor, mode
+    address = next(n for n, line in enumerate(lines) if line.startswith("address:"))
+    assert lines.index(held[0]) == address + 1    # right after the `address:` line
 
 
+@pytest.mark.needs_host
 def test_a_dry_run_with_the_override_says_it_would_launch(tmp_path, sidecars):
     write_sidecar(sidecars)
     result, _, _ = run(tmp_path, sidecars, "--dry-run", "--allow-second-holder", "scout")
@@ -253,6 +268,7 @@ def test_a_dry_run_with_the_override_says_it_would_launch(tmp_path, sidecars):
         in result.stdout
 
 
+@pytest.mark.needs_host
 def test_a_dry_run_with_no_holder_has_no_holder_line(tmp_path, sidecars):
     result, _, _ = run(tmp_path, sidecars, "--dry-run", "scout")
     assert result.returncode == 0 and "holder:" not in result.stdout
@@ -270,6 +286,7 @@ def broken_ps(tmp_path: Path) -> str:
     return f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
 
 
+@pytest.mark.needs_host
 def test_an_unreadable_process_table_fails_open_with_one_line(tmp_path, sidecars):
     write_sidecar(sidecars)
     # launch_e2e's own stub `claude` dir (tmp_path/bin, made when it runs)
@@ -299,6 +316,7 @@ def test_pane_of():
     assert holders.pane_of(None) is None
 
 
+@pytest.mark.needs_host
 def test_no_candidate_asks_no_process_table(sidecars):
     write_sidecar(sidecars, agent="bob")
 
@@ -309,6 +327,7 @@ def test_no_candidate_asks_no_process_table(sidecars):
     assert not door.held and door.unmeasured is None
 
 
+@pytest.mark.needs_host
 def test_a_raising_process_table_is_unmeasured_and_opens(sidecars):
     write_sidecar(sidecars)
 
@@ -323,6 +342,7 @@ def test_a_raising_process_table_is_unmeasured_and_opens(sidecars):
                        "not be read (no ps) -- launching unchecked")]
 
 
+@pytest.mark.needs_host
 def test_enforce_raises_exit_held(sidecars):
     write_sidecar(sidecars)
     door = holders.front_door("scout", [], {"SESSION_SIDECAR_DIR": str(sidecars)})
@@ -332,6 +352,7 @@ def test_enforce_raises_exit_held(sidecars):
     assert str(raised.value) == REFUSAL[len("session start: "):]
 
 
+@pytest.mark.needs_host
 def test_front_door_does_not_apply_to_a_plain_or_named_launch(sidecars):
     write_sidecar(sidecars)
     env = {"SESSION_SIDECAR_DIR": str(sidecars)}
@@ -363,6 +384,7 @@ def stranger():
         child.wait()
 
 
+@pytest.mark.needs_host
 def test_a_same_pane_respawn_is_not_refused(tmp_path, sidecars, stranger):
     write_sidecar(sidecars, pid=stranger, proc=proc_start(stranger), tmux="priv:@1.%4")
     result, record, sessions = run(tmp_path, sidecars, "scout", "hello",
@@ -372,6 +394,7 @@ def test_a_same_pane_respawn_is_not_refused(tmp_path, sidecars, stranger):
     assert result.stderr == ""
 
 
+@pytest.mark.needs_host
 def test_a_different_pane_second_start_is_still_refused(tmp_path, sidecars):
     write_sidecar(sidecars, tmux="priv:@1.%4")
     result, record, sessions = run(tmp_path, sidecars, "scout", "hello",
@@ -381,6 +404,7 @@ def test_a_different_pane_second_start_is_still_refused(tmp_path, sidecars):
     assert not vendor_ran(record) and not minted_anything(sessions)
 
 
+@pytest.mark.needs_host
 def test_not_in_tmux_exempts_nothing(tmp_path, sidecars):
     write_sidecar(sidecars, tmux="priv:@1.%4")
     result, record, _ = run(tmp_path, sidecars, "scout", extra={"TMUX_PANE": ""})
@@ -388,6 +412,7 @@ def test_not_in_tmux_exempts_nothing(tmp_path, sidecars):
     assert not vendor_ran(record)
 
 
+@pytest.mark.needs_host
 def test_a_sidecar_with_no_tmux_field_exempts_nothing(tmp_path, sidecars):
     write_sidecar(sidecars, tmux=None)
     result, record, _ = run(tmp_path, sidecars, "scout", extra={"TMUX_PANE": "%4"})
@@ -395,6 +420,7 @@ def test_a_sidecar_with_no_tmux_field_exempts_nothing(tmp_path, sidecars):
     assert not vendor_ran(record)
 
 
+@pytest.mark.needs_host
 def test_the_own_pane_holder_is_dropped_but_another_still_refuses(tmp_path, sidecars,
                                                                   stranger):
     write_sidecar(sidecars, pid=stranger, proc=proc_start(stranger), sid="aaaaaaaa-own",
@@ -410,6 +436,7 @@ def test_the_own_pane_holder_is_dropped_but_another_still_refuses(tmp_path, side
     assert not vendor_ran(record)
 
 
+@pytest.mark.needs_host
 def test_a_same_pane_dry_run_has_no_holder_line(tmp_path, sidecars, stranger):
     write_sidecar(sidecars, pid=stranger, proc=proc_start(stranger), tmux="priv:@1.%4")
     result, _, _ = run(tmp_path, sidecars, "--dry-run", "scout", extra={"TMUX_PANE": "%4"})
@@ -424,6 +451,7 @@ def test_a_same_pane_dry_run_has_no_holder_line(tmp_path, sidecars, stranger):
     ("%4", None, True),                 # sidecar names no pane
     ("%4", "weird", True),              # sidecar's tmux has no pane part
 ])
+@pytest.mark.needs_host
 def test_survey_exempts_only_the_launchers_own_pane(sidecars, pane, tmux, held):
     write_sidecar(sidecars, tmux=tmux)
     env = {"SESSION_SIDECAR_DIR": str(sidecars)}
@@ -476,6 +504,7 @@ def test_a_read_creates_nothing(tmp_path):
     assert not (tmp_path / "state").exists()
 
 
+@pytest.mark.needs_host
 def test_claim_round_trip_for_a_named_agent(tmp_path):
     """Write, read live, read stale once the pid is dead: all through the
     helper, 0600, for a named agent."""
@@ -496,6 +525,7 @@ def test_claim_round_trip_for_a_named_agent(tmp_path):
     assert not list(path.parent.glob("*.tmp"))
 
 
+@pytest.mark.needs_host
 def test_a_reused_pid_is_stale(tmp_path):
     env = _state_env(tmp_path)
     table = procs.table()
@@ -578,6 +608,7 @@ def test_replacing_is_the_narrow_rule():
     assert not holders.replacing(99, None, None, table, direct=True, **kw)        # neither in tmux
 
 
+@pytest.mark.needs_host
 def test_survey_keeps_the_broad_rule_by_default(tmp_path, sidecars, monkeypatch):
     """`survey`'s DEFAULT exempt stays the broad `replaced`: a holder in the
     launcher's pane is exempt even when it is the launcher's ancestor. The
@@ -597,6 +628,7 @@ def test_survey_keeps_the_broad_rule_by_default(tmp_path, sidecars, monkeypatch)
 # placement typed in the holder's own tool shell, and a start nested in
 # that shell, replace nothing: both must meet the door.
 
+@pytest.mark.needs_host
 def test_a_nested_direct_start_in_the_holders_own_shell_is_refused(tmp_path, sidecars):
     """The holder (this pytest) is the launcher's ANCESTOR and shares its
     pane: a start typed in a seat's own tool shell, not a respawn."""
@@ -608,6 +640,7 @@ def test_a_nested_direct_start_in_the_holders_own_shell_is_refused(tmp_path, sid
     assert not vendor_ran(record) and not minted_anything(sessions)
 
 
+@pytest.mark.needs_host
 def test_a_nested_dry_run_says_it_would_refuse(tmp_path, sidecars):
     write_sidecar(sidecars, tmux="priv:@1.%4")
     result, _, _ = run(tmp_path, sidecars, "--dry-run", "scout", extra={"TMUX_PANE": "%4"})
@@ -616,6 +649,7 @@ def test_a_nested_dry_run_says_it_would_refuse(tmp_path, sidecars):
 
 
 @pytest.mark.parametrize("holder", ["ancestor", "stranger"])
+@pytest.mark.needs_host
 def test_in_tmux_from_the_holders_own_pane_is_refused(tmp_path, sidecars, stranger, holder):
     """A tmux placement never replaces the launcher's pane, so the own-pane
     holder is a holder whatever its ancestry. Refused before placement:
@@ -629,6 +663,7 @@ def test_in_tmux_from_the_holders_own_pane_is_refused(tmp_path, sidecars, strang
     assert not vendor_ran(record) and not minted_anything(sessions)
 
 
+@pytest.mark.needs_host
 def test_an_unrelated_pane_is_unchanged(tmp_path, sidecars, stranger):
     """A holder in another pane refuses; a launch with no holder in sight
     launches - whatever the launcher's own pane."""
@@ -638,6 +673,7 @@ def test_an_unrelated_pane_is_unchanged(tmp_path, sidecars, stranger):
     assert not vendor_ran(record)
 
 
+@pytest.mark.needs_host
 def test_front_door_applies_the_narrow_rule(tmp_path, sidecars, stranger):
     env = {"SESSION_SIDECAR_DIR": str(sidecars), "TMUX_PANE": "%4",
            "SESSION_STATE_DIR": str(tmp_path / "state")}
@@ -651,6 +687,7 @@ def test_front_door_applies_the_narrow_rule(tmp_path, sidecars, stranger):
     assert holders.front_door("scout", [], env, table=lambda: table, launcher=4242).held
 
 
+@pytest.mark.needs_host
 def test_front_door_with_no_candidate_and_no_claim_asks_no_process_table(tmp_path, sidecars):
     write_sidecar(sidecars, agent="bob")
 
@@ -675,6 +712,7 @@ def _run_env(tmp_path: Path, sidecars: Path, **extra: str) -> dict:
             **extra}
 
 
+@pytest.mark.needs_host
 def test_a_live_claim_holds_the_agent_with_no_sidecar(tmp_path, sidecars, stranger):
     """A launch still in its start race has written its claim and no
     sidecar yet: the door refuses on the claim alone."""
@@ -694,6 +732,7 @@ def test_a_live_claim_holds_the_agent_with_no_sidecar(tmp_path, sidecars, strang
     assert not vendor_ran(record) and not minted_anything(sessions)
 
 
+@pytest.mark.needs_host
 def test_a_claim_and_its_own_sidecar_are_one_holder(tmp_path, sidecars, stranger):
     env = _run_env(tmp_path, sidecars)
     _claim_for(env, stranger, pane="%7")
@@ -703,6 +742,7 @@ def test_a_claim_and_its_own_sidecar_are_one_holder(tmp_path, sidecars, stranger
     assert door.holders[0].id == SID                  # the sidecar's, with its id
 
 
+@pytest.mark.needs_host
 def test_a_dead_claim_holds_nothing(tmp_path, sidecars):
     env = _run_env(tmp_path, sidecars)
     _claim_for(env, os.getpid())
@@ -711,6 +751,7 @@ def test_a_dead_claim_holds_nothing(tmp_path, sidecars):
     assert not holders.front_door("scout", [], env).held
 
 
+@pytest.mark.needs_host
 def test_a_respawn_replaces_a_claim_in_its_pane_too(tmp_path, sidecars, stranger):
     env = _run_env(tmp_path, sidecars, TMUX_PANE="%4")
     _claim_for(env, stranger, pane="%4")
@@ -723,6 +764,7 @@ printf '%%s' "$$" > "%(dir)s/pid.$$"
 """
 
 
+@pytest.mark.needs_host
 def test_a_free_hand_launch_claims_the_agent_before_it_execs(tmp_path, sidecars):
     """The claim names the launcher's pid, which exec keeps: the vendor's
     own `$$`. `via` says the front door wrote it."""
@@ -739,6 +781,7 @@ def test_a_free_hand_launch_claims_the_agent_before_it_execs(tmp_path, sidecars)
 
 
 @pytest.mark.parametrize("flags", [["--dry-run"], []])
+@pytest.mark.needs_host
 def test_no_claim_for_a_dry_run_or_a_spawner_named_seat(tmp_path, sidecars, flags):
     env = _run_env(tmp_path, sidecars)
     tail = [] if flags else ["-n", "scout+1"]
@@ -747,6 +790,7 @@ def test_no_claim_for_a_dry_run_or_a_spawner_named_seat(tmp_path, sidecars, flag
     assert not (tmp_path / "state" / "holders").exists()
 
 
+@pytest.mark.needs_host
 def test_the_override_beside_a_holder_takes_no_claim(tmp_path, sidecars, stranger):
     env = _run_env(tmp_path, sidecars)
     write_sidecar(sidecars, pid=stranger, proc=proc_start(stranger))
@@ -763,6 +807,7 @@ sleep 4
 """
 
 
+@pytest.mark.needs_host
 def test_two_simultaneous_launches_give_one_holder_and_one_refusal(tmp_path, sidecars):
     """Both start before either has a sidecar (none is ever written here):
     the agent's lock and claim alone decide. Whichever takes the lock first
@@ -797,6 +842,7 @@ def test_two_simultaneous_launches_give_one_holder_and_one_refusal(tmp_path, sid
 # ---------- ST-260: fail OPEN, loudly, when the claim cannot be had ----------------
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a 0000 file")
+@pytest.mark.needs_host
 def test_an_unreadable_claim_warns_once_and_launches(tmp_path, sidecars):
     env = _run_env(tmp_path, sidecars)
     _lock, path = holders.claim_paths("scout", env)
@@ -813,6 +859,7 @@ def test_an_unreadable_claim_warns_once_and_launches(tmp_path, sidecars):
     assert line.endswith("-- launching unchecked")
 
 
+@pytest.mark.needs_host
 def test_a_lock_that_cannot_be_opened_warns_once_and_launches(tmp_path, sidecars):
     env = _run_env(tmp_path, sidecars)
     lock, _claim = holders.claim_paths("scout", env)
@@ -827,6 +874,7 @@ def test_a_lock_that_cannot_be_opened_warns_once_and_launches(tmp_path, sidecars
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes a 0500 dir")
+@pytest.mark.needs_host
 def test_an_unwritable_claim_warns_once_and_launches(tmp_path, sidecars):
     env = _run_env(tmp_path, sidecars)
     lock, _claim = holders.claim_paths("scout", env)

@@ -43,11 +43,6 @@ from sessiontools.start.homefolder import OFFER_SOURCE
 
 
 @pytest.fixture
-def macos(monkeypatch):
-    monkeypatch.setattr(default_seat, "current_platform", lambda: "darwin")
-
-
-@pytest.fixture
 def work(tmp_path, monkeypatch):
     directory = tmp_path / "work"
     directory.mkdir()
@@ -108,8 +103,9 @@ def to_work(directory):
 
 # ---------- the bare road ----------------------------------------------------------
 
+@pytest.mark.needs_host
 def test_bare_free_seat_asks_after_the_claim_outside_the_lock_before_the_mint(
-        tmp_path, macos, work, mints):
+        tmp_path, work, mints):
     env = seat_env(tmp_path)
     spy = Spy(env, mints)
     seat, said = bare(env, spy)
@@ -121,7 +117,8 @@ def test_bare_free_seat_asks_after_the_claim_outside_the_lock_before_the_mint(
     assert said == [default_seat.taken_line(SEAT)]
 
 
-def test_bare_yes_reaches_the_seat_launch(tmp_path, macos, work, mints):
+@pytest.mark.needs_host
+def test_bare_yes_reaches_the_seat_launch(tmp_path, work, mints):
     env = seat_env(tmp_path)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -132,7 +129,7 @@ def test_bare_yes_reaches_the_seat_launch(tmp_path, macos, work, mints):
     assert seat.claim["sessionId"] == seat.minted.session_id
 
 
-def test_bare_held_seat_asks_the_plain_launch(tmp_path, macos, work, mints):
+def test_bare_held_seat_asks_the_plain_launch(tmp_path, work, mints):
     env = seat_env(tmp_path)
     write_seat_claim(env)
     before = holders.claim_paths(SEAT, env)[1].read_bytes()
@@ -144,9 +141,8 @@ def test_bare_held_seat_asks_the_plain_launch(tmp_path, macos, work, mints):
     assert holders.claim_paths(SEAT, env)[1].read_bytes() == before
 
 
-def test_bare_failed_gate_asks_the_plain_launch(tmp_path, work, mints, monkeypatch):
-    monkeypatch.setattr(default_seat, "current_platform", lambda: "linux")
-    env = seat_env(tmp_path)
+def test_bare_failed_gate_asks_the_plain_launch(tmp_path, work, mints):
+    env = seat_env(tmp_path, box=97)
     spy = Spy(env, mints)
     seat, [_line] = bare(env, spy)
     [asked] = spy.asked
@@ -154,14 +150,15 @@ def test_bare_failed_gate_asks_the_plain_launch(tmp_path, work, mints, monkeypat
     assert seat.launch.agent.name == "" and seat.claim is None
 
 
-def test_bare_dry_run_asks_nothing(tmp_path, macos, work, mints):
+def test_bare_dry_run_asks_nothing(tmp_path, work, mints):
     env = seat_env(tmp_path)
     spy = Spy(env, mints)
     bare(env, spy, "--dry-run")
     assert spy.asked == []
 
 
-def test_bare_ctrl_c_mints_nothing_and_the_claim_names_this_pid(tmp_path, macos, work, mints):
+@pytest.mark.needs_host
+def test_bare_ctrl_c_mints_nothing_and_the_claim_names_this_pid(tmp_path, work, mints):
     env = seat_env(tmp_path)
 
     def interrupted(_launch):
@@ -174,8 +171,9 @@ def test_bare_ctrl_c_mints_nothing_and_the_claim_names_this_pid(tmp_path, macos,
     assert claim["pid"] == os.getpid() and claim["sessionId"] is None
 
 
+@pytest.mark.needs_host
 def test_bare_claim_fields_unmeasurable_starts_plain_and_asks(
-        tmp_path, macos, work, mints, monkeypatch):
+        tmp_path, work, mints, monkeypatch):
     """A bare start never fails for the seat's sake: when the claim's own
     fields cannot be had (this pid missing from the table), it starts
     plain with ONE unsure line, takes no claim, and is still asked before
@@ -196,8 +194,9 @@ def test_bare_claim_fields_unmeasurable_starts_plain_and_asks(
         SEAT, "the claim could not be written (pid 1 is not in the process table)")]
 
 
+@pytest.mark.needs_host
 def test_a_claim_that_moved_on_during_the_question_is_not_overwritten(
-        tmp_path, macos, work, mints):
+        tmp_path, work, mints):
     env = seat_env(tmp_path)
     other = dead_pid()
 
@@ -217,8 +216,9 @@ def test_a_claim_that_moved_on_during_the_question_is_not_overwritten(
 
 # ---------- the named road ---------------------------------------------------------
 
+@pytest.mark.needs_host
 def test_named_free_seat_asks_after_the_claim_outside_the_lock_before_the_mint(
-        tmp_path, macos, work, mints):
+        tmp_path, work, mints):
     env = seat_env(tmp_path)
     spy = Spy(env, mints)
     seat, said = named(env, spy, SEAT)
@@ -229,8 +229,9 @@ def test_named_free_seat_asks_after_the_claim_outside_the_lock_before_the_mint(
     assert said == [default_seat.taken_line(SEAT)]
 
 
+@pytest.mark.needs_host
 def test_named_hand_launch_on_a_held_seat_is_refused_and_asked_nothing(
-        tmp_path, macos, work, mints):
+        tmp_path, work, mints):
     env = seat_env(tmp_path)
     write_seat_claim(env)
     spy = Spy(env, mints)
@@ -240,7 +241,7 @@ def test_named_hand_launch_on_a_held_seat_is_refused_and_asked_nothing(
     assert spy.asked == [] and mints == []
 
 
-def test_named_second_holder_is_asked_and_takes_no_claim(tmp_path, macos, work, mints):
+def test_named_second_holder_is_asked_and_takes_no_claim(tmp_path, work, mints):
     env = seat_env(tmp_path)
     write_seat_claim(env)
     before = holders.claim_paths(SEAT, env)[1].read_bytes()
@@ -252,7 +253,8 @@ def test_named_second_holder_is_asked_and_takes_no_claim(tmp_path, macos, work, 
     assert holders.claim_paths(SEAT, env)[1].read_bytes() == before
 
 
-def test_named_spawner_on_a_held_seat_asks_the_plain_launch(tmp_path, macos, work, mints):
+@pytest.mark.needs_host
+def test_named_spawner_on_a_held_seat_asks_the_plain_launch(tmp_path, work, mints):
     env = seat_env(tmp_path)
     write_seat_claim(env)
     spy = Spy(env, mints)
@@ -262,7 +264,7 @@ def test_named_spawner_on_a_held_seat_asks_the_plain_launch(tmp_path, macos, wor
     assert seat.launch.agent.name == ""
 
 
-def test_named_unsure_check_asks_before_the_mint(tmp_path, macos, work, mints, monkeypatch):
+def test_named_unsure_check_asks_before_the_mint(tmp_path, work, mints, monkeypatch):
     env = seat_env(tmp_path)
     monkeypatch.setattr(holders, "locked", _busy_lock)
     asked_with = []
@@ -277,8 +279,9 @@ def test_named_unsure_check_asks_before_the_mint(tmp_path, macos, work, mints, m
     assert seat.claim is None and claim_of(env) is None
 
 
+@pytest.mark.needs_host
 def test_named_claim_fields_unmeasurable_launches_as_named_and_asks(
-        tmp_path, macos, work, mints, monkeypatch):
+        tmp_path, work, mints, monkeypatch):
     """Q17 on the named road: when the claim's own fields cannot be had
     (this pid missing from the table), the launch goes ahead as named
     with the unsure line, takes no claim, and is asked before its mint.
@@ -312,7 +315,7 @@ class _busy_lock:
 # ---------- through main(), at a fake terminal --------------------------------------
 
 @pytest.fixture
-def bare_at_home(tmp_path, macos, monkeypatch):
+def bare_at_home(tmp_path, monkeypatch):
     """main([]) - a bare start - in the home folder on macOS at a fake
     terminal; returns a runner taking stdin, giving (code, plan, stderr)."""
     home = tmp_path / "home"
@@ -340,6 +343,7 @@ def bare_at_home(tmp_path, macos, monkeypatch):
     return run
 
 
+@pytest.mark.needs_host
 def test_main_bare_yes_takes_the_seat_in_the_work_folder(bare_at_home):
     code, plan, err = bare_at_home("\n")
     home = bare_at_home.home
@@ -353,6 +357,7 @@ def test_main_bare_yes_takes_the_seat_in_the_work_folder(bare_at_home):
     assert err.index(ASK_MAKE) < err.index(f"{PREFIX}made ~/work; starting there") < err.index(taken)
 
 
+@pytest.mark.needs_host
 def test_main_bare_no_takes_the_seat_at_home_warning_once(bare_at_home):
     code, plan, err = bare_at_home("n\n")
     assert (code, plan.agent.name, plan.work_dir) == (EXIT_OK, SEAT, str(bare_at_home.home))
@@ -360,6 +365,7 @@ def test_main_bare_no_takes_the_seat_at_home_warning_once(bare_at_home):
     assert not (bare_at_home.home / "work").exists()
 
 
+@pytest.mark.needs_host
 def test_main_bare_ctrl_c_exits_130_with_nothing_minted(bare_at_home, mints):
     code, plan, err = bare_at_home(Interrupting())
     assert code == EXIT_INTERRUPTED == 130

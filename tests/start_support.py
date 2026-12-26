@@ -155,6 +155,16 @@ def clean_env(**extra: str) -> dict:
     return env
 
 
+def write_message_stub(bin_dir: Path) -> None:
+    """A `message` that answers `<agent>@h`, else `<session id>@h`, and fails
+    with neither, so a golden never reads this host's address."""
+    stub = bin_dir / "message"
+    stub.write_text('#!/bin/sh\nname="${CLAUDE_CODE_AGENT:-$CLAUDE_CODE_SESSION_ID}"\n'
+                    '[ -n "$name" ] || exit 1\n'
+                    'printf \'{"address": "%s@h"}\\n\' "$name"\n')
+    stub.chmod(0o755)
+
+
 # NUL-separated argv record: a first message legitimately CONTAINS newlines.
 VENDOR_STUB = """#!/usr/bin/env bash
 printf '%%s\\0' "$@"      > "%(dir)s/argv"

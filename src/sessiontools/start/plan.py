@@ -32,10 +32,21 @@ import shlex
 import sys
 import unicodedata
 from collections.abc import Mapping
+from pathlib import Path
 from typing import NamedTuple
 
+from sessiontools import end as _end
 from sessiontools import settings as _settings
-from sessiontools.start import agentfile, boot_identity, claude_settings, default_seat
+from sessiontools.maintainer import fence
+from sessiontools.start import (
+    agentfile,
+    boot_birth,
+    boot_identity,
+    claude_settings,
+    default_seat,
+    policy,
+    seat_role,
+)
 from sessiontools.start.agentfile import AgentFile, StartOptions, switch_enabled
 from sessiontools.start.agents import (
     Agent,
@@ -73,11 +84,22 @@ from sessiontools.start.environment import (
     without_session_identity,
 )
 from sessiontools.start.errors import EXIT_USAGE, PROG, LaunchError
-from sessiontools.start.identity import SessionIdentity, expand_shortsid, mint_identity
-from sessiontools.start.pane import MESSAGE_FILE_FLAG, read_message_file
+from sessiontools.start.identity import (
+    SessionIdentity,
+    expand_shortsid,
+    git_signing_off,
+    mint_identity,
+)
+from sessiontools.start.pane import (
+    MESSAGE_FILE_FLAG,
+    read_inherit_file,
+    read_message_file,
+)
+from sessiontools.start.parent import launch_parent, own_address
 from sessiontools.start.policy import (
     CommitterIdentity,
     check_fable_gate,
+    check_vendor_gate,
     resolve_committer_identity,
 )
 from sessiontools.start.record import (
@@ -106,9 +128,11 @@ from sessiontools.start.user_memory import (
 from sessiontools.start.vendor import (
     VENDORS,
     door_is_opened_by,
+    extension_paths,
     guard_computed_doors,
     render_argv_token,
     render_vendor_args,
+    seat_env,
     split_rest,
     vendor_front_matter_argv,
 )
@@ -185,6 +209,13 @@ class LaunchPlan(NamedTuple):
     # One-line notes the dry run prints and a live launch has said on
     # stderr: today only the user memory's yield (design 3.5, ST-302).
     notes: tuple = ()
+    # This launch's mail address and its parent's (`parent`), recorded and
+    # set on the pane before the exec; "" on a resume.
+    address: str = ""
+    parent: str = ""
+    # The launch runs inside a fence (`fenced`): its git signing is off,
+    # and the dry run says so.
+    fenced: bool = False
 
 
 # The old launcher's refusal, word for word: nothing can place a resumed
@@ -195,6 +226,12 @@ RESUME_UNDER_TMUX = ("resume is a direct launch in v1: --in-tmux/--tmux-target "
                      "a fresh session in tmux instead)")
 
 FORK_SESSION = "--fork-session"
+
+#: `--subscribe` beside a resume: nothing would read it.
+SUBSCRIBE_ON_RESUME = ("--subscribe adds boxes at a session's birth, and a resume has "
+                       "none: the resumed session keeps the subscriptions it was born "
+                       "with (drop --subscribe, or run `message subscription add BOX` "
+                       "in the session)")
 
 
 def vendor_cli_args(launch: Launch) -> list:
@@ -239,7 +276,9 @@ KEYED_NEEDS_AN_AGENT = (
 def resolve(args: argparse.Namespace, environ: Mapping[str, str] | None = None,
             work_dir: str | None = None) -> Launch:
     """argv + the agent file + the environment -> a Launch, or a refusal.
-    Acts on nothing."""
+    Writes nothing. It runs one child, a vendor's preflight
+    (`policy.run_preflight`, up to PREFLIGHT_TIMEOUT seconds), unless the
+    row has none or this is a dry run."""
     environ = os.environ if environ is None else environ
     agent = resolve_agent_or_bare(args.agent, environ=environ)
     agent_file = agentfile.load(agent)
@@ -263,7 +302,18 @@ def resolve(args: argparse.Namespace, environ: Mapping[str, str] | None = None,
     # THE FABLE GATE: the earliest point the vendor, the argv and the
     # environment all exist, and before anything below mints or writes.
     fable_gate(agent_file, cli_args, environ)
-    in_tmux = bool(args.in_tmux or args.tmux_target)
+    check_vendor_gate(agent_file.start.vendor, agent_file.vendor_section,
+                      agent_file.environment.variables, " ".join(message_words))
+    if not args.dry_run:
+        # The vendor's own refusals, before the claim and the mint (a dry
+        # run launches nothing): the args the launch would pass, as
+        # build_annotated_argv renders them, then the typed passthrough.
+        policy.run_preflight(
+            agent_file.start.vendor,
+            [*render_vendor_args(agent_file.start.vendor, agent_file.vendor_section),
+             *cli_args],
+            agent_file.environment.variables, environ=environ)
+    in_tmux = bool(args.in_tmux or args.tmux_target or args.project)
     resume = detect_resume(start.vendor, cli_args)
     if resume is None:
         chosen, source = choose_work_dir(args, start, work_dir)
@@ -276,6 +326,11 @@ def resolve(args: argparse.Namespace, environ: Mapping[str, str] | None = None,
         if in_tmux:
             raise LaunchError(RESUME_UNDER_TMUX, code=EXIT_USAGE)
         chosen, source = os.path.abspath(work_dir or os.getcwd()), "cwd"
+    # `--subscribe`: a box that cannot join the list is refused here, before
+    # any act; and a resume has no birth step to copy the list, so the flag
+    # would be accepted and do nothing.
+    if seat_role.check_boxes(getattr(args, "subscribe", None)) and resume is not None:
+        raise LaunchError(SUBSCRIBE_ON_RESUME, code=EXIT_USAGE)
     keyed = bool(args.keyed or start.keyed)
     limit = (start.first_message_file_over if args.first_message_file_over is None
              else args.first_message_file_over)
@@ -455,10 +510,37 @@ def mint(launch: Launch) -> SessionIdentity | None:
     when keyed (the fork); otherwise None, after saying so if the session
     it resumes was keyed."""
     if launch.resume is not None:
-        return mint_for_resume(launch)
-    return mint_identity(launch.agent, keyed=launch.keyed, environ=launch.environ,
-                         dry_run=launch.dry_run, key_label=launch.args.key_label,
-                         seat=launch.args.seat)
+        identity = mint_for_resume(launch)
+    else:
+        identity = mint_identity(launch.agent, keyed=launch.keyed, environ=launch.environ,
+                                 dry_run=launch.dry_run, key_label=launch.args.key_label,
+                                 seat=launch.args.seat)
+    # A seat in a fence cannot reach its signer: plain git there commits
+    # unsigned. One place, so a keyed resume's fork is covered too.
+    if identity is not None and fenced(launch):
+        identity = identity._replace(env=git_signing_off(identity.env))
+    return identity
+
+
+def fenced(launch: Launch) -> bool:
+    """True when the launch's `--settings` (`typed_settings`, else
+    `declared_settings`), read as a JSON object, is a rendered fence for the
+    launch's working directory (`fence.problems(..., rendered=True)`): the
+    one the dry run prints as `workdir:`. No file, an unreadable one or not
+    an object: False. Never raises."""
+    try:
+        value = typed_settings(launch)
+        if value is None:
+            value = declared_settings(launch)
+        if not value:
+            return False
+        work_dir = resume_cwd(launch)[0] if launch.resume is not None else launch.work_dir
+        data = claude_settings.passthrough_source(value, work_dir, launch.environ).data
+        if not isinstance(data, dict):
+            return False
+        return fence.problems(data, rendered=True, folder=Path(work_dir)) == []
+    except Exception:  # noqa: BLE001 - a question, never a refusal
+        return False
 
 
 def mint_for_resume(launch: Launch) -> SessionIdentity | None:
@@ -532,8 +614,9 @@ def build_annotated_argv(vendor: str, vendor_section: dict, agent: Agent | None 
         plugin_argv, plugin_dir = agent_plugin_argv(vendor, agent, directory=directory,
                                                     dry_run=dry_run)
         carried = ("computed: the agent's own definition, so --agent resolves "
-                   "from any directory, by its plain name while the project "
-                   "setting source is on")
+                   "from any directory")
+        if table.get("agent_add_dir_arg") is not None:
+            carried += ", by its plain name while the project setting source is on"
         computed += [(token, carried) for token in plugin_argv]
     door_argv, settings_file = settings_argv(vendor, claude_settings, directory=directory,
                                              dry_run=dry_run)
@@ -553,6 +636,11 @@ def build_annotated_argv(vendor: str, vendor_section: dict, agent: Agent | None 
                          vendor_front_matter_argv(vendor, vendor_section),
                          list(cli_args))
     annotated = [(table["cmd"], f"computed: vendor table ({vendor})")]
+    for token in table.get("fixed_args", []):
+        annotated.append((token, f"computed: vendor table ({vendor}) fixed args"))
+    for path in extension_paths(vendor):
+        note = f"computed: vendor table ({vendor}) extension sessiontools carries"
+        annotated += [("-e", note), (path, note)]
     annotated += computed + front
     for token in cli_args:
         filled = expand_shortsid(token, identity)
@@ -590,7 +678,8 @@ def render_launch_script(argv: list, work_dir: str,
                          vendor_env: Mapping[str, str] | None = None,
                          record: LaunchRecord | None = None,
                          launch_info: str | None = None,
-                         identity_call: str = "", title: str = "") -> str:
+                         identity_call: str = "", title: str = "",
+                         seat_before: str = "") -> str:
     """The bash a launch runs - ONE text for both endings: `bash -c` on the
     direct path, and the one a tmux pane's own `session start`
     runs too.
@@ -606,9 +695,14 @@ def render_launch_script(argv: list, work_dir: str,
         unset CLAUDE_CODE                   (the child is not nested)
         vendor env defaults                 (before the prelude: an agent's
                                              own declaration wins)
+        the seat's git config               (`seat_before`: GIT_CONFIG_GLOBAL
+                                             for a plus seat, before the
+                                             prelude for the same reason)
         cd WORKDIR || exit 1                (before the prelude: `./` files
                                              resolve in the session's dir)
-        the declared-environment prelude
+        the declared-environment prelude    (the caller ends it with the
+                                             seat's own lines, then the
+                                             birth step: `seat_role`)
         the launch record                   (the env the vendor gets,
                                              so after everything that sets it)
         the identity block                  (`identity_call`: who this session
@@ -650,6 +744,8 @@ def render_launch_script(argv: list, work_dir: str,
                      "`environment:` declaration overrides)")
         for name, value in sorted(vendor_env.items()):
             lines.append(f"export {name}={shlex.quote(str(value))}")
+    if seat_before:
+        lines.append(seat_before.rstrip("\n"))
     lines.append(f"cd {shlex.quote(work_dir)} || exit 1")
     if env_prelude:
         lines.append(env_prelude.rstrip("\n"))
@@ -742,6 +838,9 @@ def generator_environ(launch: Launch, identity: SessionIdentity | None) -> dict[
     sourced in the child) and not secrets (least privilege, a recorded
     choice).
 
+    A hand launch's `--seat` is declared too: SESSION_SEAT, and EMAIL for
+    a plus seat (`launch_role`).
+
     CLAUDE_CODE_SESSION_ID is never SET here: it is the vendor's name, and
     no vendor is running yet. CLAUDE_SESSION_ID is the new id when the
     launcher minted one, and absent on an unkeyed resume (no new id).
@@ -753,9 +852,23 @@ def generator_environ(launch: Launch, identity: SessionIdentity | None) -> dict[
     else:
         env.pop("CLAUDE_CODE_AGENT", None)
     env.update(launch.agent_file.environment.variables)
+    # The seat a hand launch names (`--seat`): after `variables:`, as in the
+    # script, where the flag beats the file.
+    env.update(seat_role.generator_env(launch_role(launch, identity)))
     if identity is not None:         # an unkeyed resume has no new id
         env.update(identity.env)
     return env
+
+
+def launch_role(launch: Launch, identity: SessionIdentity | None) -> seat_role.Role:
+    """What this fresh launch declares for its seat (`seat_role`): from
+    `--seat` on a hand launch, `--subscribe`, the agent file's declared
+    variables, and the session dir a git config would go in."""
+    return seat_role.role_for(
+        getattr(launch.args, "seat", None), launch.cli_args,
+        getattr(launch.args, "subscribe", None),
+        launch.agent_file.environment.variables,
+        identity.session_dir if identity is not None else None, launch.environ)
 
 
 #: Vendor flags whose value is a file (or dir) the vendor reads at startup,
@@ -836,7 +949,8 @@ def plan_record(launch: Launch, work_dir: str, identity: SessionIdentity | None,
         secret_names=(*(secret.name for secret in secrets), *inherit),
         launch_command=entered_line(launch.args.entered_argv),
         launch_dir=(getattr(launch.args, "entered_dir", None)
-                    or entered_dir(launch.environ)))
+                    or entered_dir(launch.environ)),
+        inherit_file=getattr(launch.args, "inherit_file", None) or "")
 
 
 def resolve_home(launch: Launch, identity: SessionIdentity | None) -> _settings.Home | None:
@@ -1074,27 +1188,41 @@ def identity_call_for(launch: Launch, record: LaunchRecord | None, argv: list,
     if record is None:
         return ""
     seat = launch_seat(launch, claimed)
-    return boot_identity.render_identity_call(
-        record.session_dir, argv, seat=seat,
-        keyed=bool(identity is not None and identity.keyed))
+    keyed = bool(identity is not None and identity.keyed)
+    identity_call = boot_identity.render_identity_call(
+        record.session_dir, argv, seat=seat, keyed=keyed)
+    call = identity_call + "\n" + boot_birth.render_birth_atom_call(
+        record.session_dir, argv, seat=seat, keyed=keyed)
+    sweep_call = _end.render_sweep_call(seat=seat, keyed=keyed)
+    return call + "\n" + sweep_call if sweep_call else call
 
 
 def inherited_for(launch: Launch) -> tuple[SecretResult, ...]:
     """What the agent's `environment: inherit:` names hold in the LAUNCHER's
     own environment (`launch.environ`, raw: before `host_environ` drops any
-    credential), read on a live launch only. A dry run reads no value, so it
-    gets nothing here and names the list instead."""
+    credential), read on a live launch only. A placed pane's launcher is the
+    OUTER one: its line names `--inherit-file`, and the values come from
+    that file alone, never from the pane's environment, which is the tmux
+    server's (`pane.read_inherit_file`, which refuses rather than falls
+    back). A dry run reads no value, so it gets nothing here and names the
+    list instead."""
     names = launch.agent_file.environment.inherit
     if launch.dry_run or not names:
         return ()
-    return tuple(read_inherited(names, launch.environ))
+    carried = getattr(launch.args, "inherit_file", None)
+    source = read_inherit_file(carried) if carried else launch.environ
+    return tuple(read_inherited(names, source))
 
 
 def assemble(launch: Launch, minted: SessionIdentity | None,
-             claimed: str | None = None) -> LaunchPlan:
+             claimed: str | None = None, parent_handed: str = "",
+             address_claim: str | None = None) -> LaunchPlan:
     """The LaunchPlan for `launch` under what `mint` returned: an identity,
     or None for an unkeyed resume. CLAIMED is the seat whose claim this
-    launch wrote, if any: the identity block's Seat (`launch_seat`)."""
+    launch wrote, if any: the identity block's Seat (`launch_seat`).
+    PARENT_HANDED is the parent the placer handed this launch, else "".
+    ADDRESS_CLAIM, when given, is the seat the address is worked out for, in
+    place of CLAIMED: a dry run's, which takes no claim."""
     if launch.resume is not None:
         return assemble_resume(launch, minted)
     identity = minted
@@ -1152,17 +1280,32 @@ def assemble(launch: Launch, minted: SessionIdentity | None,
     record = plan_record(launch, launch.work_dir, identity, argv, files,
                          door_dir, secret_path, secrets, declared.inherit)
     home = resolve_home(launch, identity)
+    # The seat's own lines end the prelude, so the birth step reads them;
+    # its git config is one more file the launch writes.
+    role = launch_role(launch, identity)
+    git_config = seat_role.gitconfig_file(role, launch.environ, launch.dry_run)
+    if git_config is not None:
+        files.append(git_config)
     script = render_launch_script(
         argv, launch.work_dir, identity=identity,
         committer=resolve_committer_identity(launch.work_dir, environ=launch.environ),
         env_prelude=render_env_prelude(declared, secret_file=secret_path)
-        + render_home_prelude(home) + render_birth_call(record),
-        secret_file=secret_path, vendor_env=VENDORS[start.vendor].get("env"),
+        + render_home_prelude(home) + seat_role.render_after_prelude(role)
+        + render_birth_call(record),
+        secret_file=secret_path, vendor_env=seat_env(start.vendor, launch.agent.name,
+                            identity.session_id if identity is not None else None),
         record=record,
         launch_info=launch_info_marker(injected, identity),
         identity_call=identity_call_for(launch, record, argv, identity, claimed),
-        title=launch_title(launch))
+        title=launch_title(launch),
+        seat_before=seat_role.render_before_prelude(role))
+    address = parent = ""
+    if identity is not None:
+        address = own_address(address_claim if address_claim is not None else claimed,
+                              identity.session_id, launch.environ)
+        parent = launch_parent(parent_handed, launch.environ)
     return LaunchPlan(
+        address=address, parent=parent,
         vendor=start.vendor, argv=argv, script=script, work_dir=launch.work_dir,
         work_dir_source=launch.work_dir_source, agent=launch.agent,
         identity=identity, injected=injected, provenance=annotated,
@@ -1170,7 +1313,8 @@ def assemble(launch: Launch, minted: SessionIdentity | None,
         dry_run=launch.dry_run,
         record=record, home=home,
         inherit=declared.inherit, inherited=inherited,
-        notes=(memory_note,) if memory_note is not None else ())
+        notes=(memory_note,) if memory_note is not None else (),
+        fenced=fenced(launch))
 
 
 def resume_cwd(launch: Launch) -> tuple[str, str | None]:
@@ -1245,7 +1389,8 @@ def assemble_resume(launch: Launch, identity: SessionIdentity | None) -> LaunchP
         committer=resolve_committer_identity(work_dir, environ=launch.environ),
         env_prelude=render_env_prelude(declared, secret_file=secret_path)
         + render_home_prelude(home),
-        secret_file=secret_path, vendor_env=VENDORS[start.vendor].get("env"),
+        secret_file=secret_path, vendor_env=seat_env(start.vendor, launch.agent.name,
+                            identity.session_id if identity is not None else None),
         title=launch_title(launch))
     return LaunchPlan(
         vendor=start.vendor, argv=argv, script=script, work_dir=work_dir,
@@ -1253,7 +1398,7 @@ def assemble_resume(launch: Launch, identity: SessionIdentity | None) -> LaunchP
         injected=InjectedContext(system_prompt="", initial=message, results=[]),
         provenance=annotated, secrets=secrets, secret_file=secret_path, files=tuple(files),
         dry_run=launch.dry_run, resume=True, home=home,
-        inherit=declared.inherit, inherited=inherited)
+        inherit=declared.inherit, inherited=inherited, fenced=fenced(launch))
 
 
 def prepare(args: argparse.Namespace, environ: Mapping[str, str] | None = None,
@@ -1278,9 +1423,11 @@ __all__ = [
     "declared_settings",
     "default_window_name",
     "fable_gate",
+    "fenced",
     "folded_cli_args",
     "generator_environ",
     "inherited_for",
+    "launch_role",
     "launch_title",
     "mint",
     "mint_for_resume",

@@ -58,6 +58,7 @@ import tempfile
 from collections.abc import Callable
 from typing import NamedTuple
 
+from sessiontools.agent_name import CARRIER_PLUGIN_PREFIX
 from sessiontools.operator import short_host
 from sessiontools.start.errors import PROG, AuthoringError, ContextRefused
 from sessiontools.start.vendor import VENDORS
@@ -166,7 +167,7 @@ def generate_launch_info(agent: str | None = None, session_id: str | None = None
     host defaults to `operator.short_host` (the mail host rule), and the
     Machine line is omitted when no host is derived."""
     # Naive local time, as the old launcher printed it (its %Z is empty).
-    stamp = now if now is not None else datetime.datetime.now()  # noqa: DTZ005
+    stamp = now if now is not None else datetime.datetime.now()
     if not isinstance(stamp, str):
         stamp = stamp.strftime("%A, %Y-%m-%d %H:%M:%S %Z").strip()
     lines = ["# Launch Info", ""]
@@ -468,12 +469,14 @@ class PlannedFile(NamedTuple):
 
 
 class PlannedPlugin(NamedTuple):
-    """The 0700 one-agent carrier dir (plugin and add-dir in one) a live
-    launch writes before its exec."""
+    """The 0700 one-agent carrier dir a live launch writes before its exec:
+    the plugin half always, the add-dir half too when `add_dir` (the
+    vendor's row hands the dir over as an --add-dir as well)."""
 
     path: str
     agent_name: str
     agent_file: str
+    add_dir: bool = False
 
 
 def planned_path(directory: str | None, prefix: str, suffix: str,
@@ -556,10 +559,12 @@ def initial_message_argv(text: str, directory: str | None = None,
 
 def agent_plugin_argv(vendor: str, agent: object, directory: str | None = None,
                       dry_run: bool = False) -> tuple[list[str], PlannedPlugin | None]:
-    """([plugin flag, dir, add-dir flag, dir], dir to write) carrying the
-    agent's definition, or ([], None) when the vendor has no such mechanism
-    or there is no agent. A vendor with no add-dir flag gets the plugin
-    half alone: ([plugin flag, dir], dir to write).
+    """([plugin flag, dir], dir to write) carrying the agent's definition,
+    or ([], None) when the vendor has no such mechanism or there is no
+    agent. A vendor whose row names an add-dir flag gets the dir a second
+    time: ([plugin flag, dir, add-dir flag, dir], dir to write). claude's
+    row names none (ST-333, below), so a claude seat gets the plugin half
+    alone.
 
     `--agent NAME` is a NAME LOOKUP the vendor performs across its settings
     sources, so a launch from a neutral cwd died with "--agent 'alice' not
@@ -570,19 +575,23 @@ def agent_plugin_argv(vendor: str, agent: object, directory: str | None = None,
     for its own built-in agent: its definition holds only shipped public
     text, and `default_seat.definition_argv` carries it inline instead.
 
-    ONE dir, handed over TWICE, because each half alone falls short:
+    The two halves, and why claude takes one:
 
     - the plugin half always resolves, but the vendor scopes every plugin
       agent `<plugin>:<name>`, so the session reports its agent as
-      `session-agent-NAME:NAME` (status line, hooks' `agent_type`);
+      `session-agent-NAME:NAME` (status line, hooks' `agent_type`). Our own
+      readers strip that scope (`sessiontools.agent_name`), as the shipped
+      status line does;
     - the add-dir half holds `.claude/agents/NAME.md`, which outranks a
       plugin agent and carries no scope, so the agent reads by its PLAIN
-      name - but only while the vendor's `project` setting source is on.
-      With it off, the plugin half still resolves the agent, scoped.
+      name while the vendor's `project` setting source is on. claude's row
+      no longer hands it (ST-333): from Claude Code 2.1.326 an --add-dir
+      folder not yet trusted shows the trust prompt, and the carrier is a
+      fresh dir every launch, so every new seat stalled at boot.
 
-    The add-dir names the carrier dir ONLY, never the wider directory the
-    other launch files sit in: an add-dir also grants the session file
-    access to everything under it."""
+    An add-dir, where a row names one, names the carrier dir ONLY, never the
+    wider directory the other launch files sit in: an add-dir also grants
+    the session file access to everything under it."""
     table = VENDORS[vendor]
     flag = table.get("agent_plugin_dir_arg")
     if flag is None or agent is None or not getattr(agent, "file", None):
@@ -592,7 +601,8 @@ def agent_plugin_argv(vendor: str, agent: object, directory: str | None = None,
     add_dir = table.get("agent_add_dir_arg")
     if add_dir is not None:
         argv += [add_dir, path]
-    return argv, None if dry_run else PlannedPlugin(path, agent.name, agent.file)
+    return argv, None if dry_run else PlannedPlugin(path, agent.name, agent.file,
+                                                    add_dir=add_dir is not None)
 
 
 # ---------- writing (run.execute's half) -------------------------------------
@@ -679,16 +689,22 @@ def drop_front_matter_keys(data: bytes, keys: tuple[str, ...]) -> bytes:
     return b"\n".join(kept + lines[close:])
 
 
-def write_agent_plugin_dir(path: str, agent_name: str, agent_file: str) -> str:
-    """A one-agent Claude carrier at `path` (0700), holding two real COPIES
-    of the agent file, one per half (see `agent_plugin_argv`):
+def write_agent_plugin_dir(path: str, agent_name: str, agent_file: str,
+                           add_dir: bool = False) -> str:
+    """A one-agent Claude carrier at `path` (0700), holding a real COPY of
+    the agent file per half the launch hands over (see `agent_plugin_argv`):
 
-        agents/NAME.md          the plugin half: always resolves, scoped
-                                `session-agent-NAME:NAME`
-        .claude/agents/NAME.md  the add-dir half: resolves PLAIN while the
-                                vendor's `project` setting source is on
+        agents/NAME.md          the plugin half: always written; always
+                                resolves, scoped `session-agent-NAME:NAME`
+        .claude/agents/NAME.md  the add-dir half, written only when
+                                `add_dir`: resolves PLAIN while the vendor's
+                                `project` setting source is on
 
-    Both are copies, never symlinks: measured from a neutral cwd with
+    With no add-dir on the command line nothing reads `.claude/agents/`
+    (the carrier is not the session's cwd or any project dir), so it is not
+    written: a claude seat's carrier is the plugin half alone (ST-333).
+
+    Each is a copy, never a symlink: measured from a neutral cwd with
     `--setting-sources project,local`, a real file in the plugin's agents/
     resolves and the same file as a SYMLINK does not (the add-dir half
     would follow one, the plugin half would not).
@@ -704,21 +720,22 @@ def write_agent_plugin_dir(path: str, agent_name: str, agent_file: str) -> str:
         os.chmod(path, 0o700)
         os.makedirs(os.path.join(path, ".claude-plugin"))
         os.makedirs(os.path.join(path, "agents"))
-        os.makedirs(os.path.join(path, ".claude", "agents"))
         with open(os.path.join(path, ".claude-plugin", "plugin.json"), "w",
                   encoding="utf-8") as handle:
-            json.dump({"name": f"session-agent-{agent_name}",
+            json.dump({"name": f"{CARRIER_PLUGIN_PREFIX}{agent_name}",
                        "version": "0.0.1",
                        "description": f"{agent_name}, carried by session start so --agent "
                                       "resolves from any directory"},
                       handle)
             handle.write("\n")
         shutil.copyfile(agent_file, os.path.join(path, "agents", f"{agent_name}.md"))
-        with open(agent_file, "rb") as handle:
-            carried = drop_front_matter_keys(handle.read(), ADD_DIR_DROPPED_KEYS)
-        with open(os.path.join(path, ".claude", "agents", f"{agent_name}.md"),
-                  "wb") as handle:
-            handle.write(carried)
+        if add_dir:
+            os.makedirs(os.path.join(path, ".claude", "agents"))
+            with open(agent_file, "rb") as handle:
+                carried = drop_front_matter_keys(handle.read(), ADD_DIR_DROPPED_KEYS)
+            with open(os.path.join(path, ".claude", "agents", f"{agent_name}.md"),
+                      "wb") as handle:
+                handle.write(carried)
     except BaseException:
         shutil.rmtree(path, ignore_errors=True)
         raise
@@ -727,7 +744,8 @@ def write_agent_plugin_dir(path: str, agent_name: str, agent_file: str) -> str:
 
 def materialize(item: PlannedFile | PlannedPlugin) -> str:
     if isinstance(item, PlannedPlugin):
-        return write_agent_plugin_dir(item.path, item.agent_name, item.agent_file)
+        return write_agent_plugin_dir(item.path, item.agent_name, item.agent_file,
+                                      add_dir=item.add_dir)
     return write_private_file(item.path, item.text)
 
 

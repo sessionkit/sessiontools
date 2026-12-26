@@ -1,0 +1,3 @@
+#!/bin/sh
+# atom's privileged hook: exit 0 when $ATOM_SEAT may turn a maintainer on.
+exec session maintainer privileged "$@"

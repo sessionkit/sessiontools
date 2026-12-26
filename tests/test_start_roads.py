@@ -122,16 +122,16 @@ def test_a_bare_fable_launch_is_refused_on_the_hosts_environment_too(
 ])
 def test_a_vendor_the_port_does_not_ship_is_refused_whatever_the_flags(
         monkeypatch, tmp_path, capsys, argv_tail):
-    """`start: vendor: codex` is refused by the port with one line, the same
-    on every road: a tmux flag or a resume token is not a way round it.
-    (The old launcher still has a codex row; nothing reaches it now.)"""
+    """`start: vendor: gemini` is refused by the port with one line, the same
+    on every road: a tmux flag or a resume token is not a way round it."""
     monkeypatch.setenv("AGENTS_DIR", make_agents_root(
-        tmp_path, front_matter="start:\n  vendor: codex\n"))
+        tmp_path, front_matter="start:\n  vendor: gemini\n"))
     monkeypatch.chdir(tmp_path)
     never_exec(monkeypatch)
     assert start.main(["--dry-run", "scout"]) == EXIT_USAGE
     ported = capsys.readouterr().err
-    assert "start: vendor: 'codex' is not a supported vendor (known: claude)" in ported
+    refusal = "start: vendor: 'gemini' is not a supported vendor (known: claude, codex, pi)"
+    assert refusal in ported
     before, after = argv_tail
     assert start.main([*before, "scout", *after]) == EXIT_USAGE
     assert capsys.readouterr().err == ported
